@@ -19,6 +19,18 @@ nao iniciado. Uma substituicao do ultimo frame conta em infer_descartados.
 
 cpu_pct e rss_mb vem de /proc/self. Fora do Linux ficam indisponivel.
 Falha aqui nao propaga para captura, MOG2, YOLO ou evento.
+
+Tempos da maquina de estados usam time.monotonic. A linha [METRICS] mostra
+a janela que acabou de fechar, como os demais contadores. Reconexao nao
+zera esses contadores. O marco de confirmacao pendente e descartado na
+reconexao e quando a verificacao termina sem pessoa, sem gravar amostra.
+Resultado de outra geracao nao chega a este modulo.
+
+inferencias_evitadas conta um frame lido que nao foi enviado ao YOLO
+porque o gate estava fechado ou porque FRAME_SKIP nao autorizou o envio.
+Nao conta falha de leitura, nem frame substituido no scheduler.
+tempo_confirmacao_pessoa_ms e a media das confirmacoes encerradas na
+janela. Sem confirmacao o campo fica ausente (-), nunca zero.
 """
 
 from __future__ import annotations
@@ -35,6 +47,7 @@ from config import DETECTION_METRICS, DETECTION_METRICS_INTERVAL_SEC, WORKER_ID
 _SAMPLE_CAP = 256
 _MIN_INTERVAL_SEC = 5.0
 _FAULT_INTERVAL_SEC = 30.0
+_ESTADOS = ("ocioso", "verificando", "acompanhando")
 
 _enabled = bool(DETECTION_METRICS)
 _interval = max(_MIN_INTERVAL_SEC, float(DETECTION_METRICS_INTERVAL_SEC))
@@ -125,6 +138,22 @@ def _cam(camera_id: int) -> dict:
             "gate": "",
             "width": 0,
             "height": 0,
+            "estado_atual": "",
+            "estado_desde": None,
+            "tempo_ocioso_s": 0.0,
+            "tempo_verificando_s": 0.0,
+            "tempo_acompanhando_s": 0.0,
+            "viu_ocioso": 0,
+            "viu_verificando": 0,
+            "viu_acompanhando": 0,
+            "transicoes_estado": 0,
+            "infer_ocioso": 0,
+            "infer_verificando": 0,
+            "infer_acompanhando": 0,
+            "inferencias_evitadas": 0,
+            "confirmacao_s": deque(maxlen=_SAMPLE_CAP),
+            "gate_aberto_mono": None,
+            "estado_tocado": 0,
         }
         _cameras[cid] = row
     return row
@@ -276,12 +305,90 @@ def note_capture_closed(camera_id: int) -> None:
         _report_fault(exc)
 
 
-def record_gate(camera_id: int, state: str) -> None:
+def _fechar_intervalo_estado(row: dict, now: float) -> None:
+    atual = row.get("estado_atual") or ""
+    desde = row.get("estado_desde")
+    if atual not in _ESTADOS or desde is None:
+        return
+    delta = now - float(desde)
+    if delta > 0:
+        chave = f"tempo_{atual}_s"
+        row[chave] = float(row.get(chave) or 0.0) + delta
+        viu = f"viu_{atual}"
+        row[viu] = int(row.get(viu) or 0) + 1
+    row["estado_desde"] = now
+
+
+def record_gate(camera_id: int, state: str, ciclo: str = "") -> None:
+    """Atualiza o estado observado. ciclo=solicitada ou evitada conta o frame."""
+    if not _enabled:
+        return
+    try:
+        now = time.monotonic()
+        novo = str(state or "")
+        with _lock:
+            row = _cam(camera_id)
+            row["gate"] = novo
+            _fechar_intervalo_estado(row, now)
+            anterior = row.get("estado_atual") or ""
+            if anterior in _ESTADOS and novo in _ESTADOS and anterior != novo:
+                row["transicoes_estado"] = int(row.get("transicoes_estado") or 0) + 1
+            row["estado_atual"] = novo
+            row["estado_desde"] = now
+            row["estado_tocado"] = 1
+            if ciclo == "evitada":
+                row["inferencias_evitadas"] = int(row.get("inferencias_evitadas") or 0) + 1
+            elif ciclo == "solicitada" and novo in _ESTADOS:
+                chave = f"infer_{novo}"
+                row[chave] = int(row.get(chave) or 0) + 1
+    except Exception as exc:
+        _report_fault(exc)
+
+
+def note_gate_aberto(camera_id: int) -> None:
+    """Marco monotonic da abertura por movimento. Nao grava duracao ainda."""
+    if not _enabled:
+        return
+    try:
+        now = time.monotonic()
+        with _lock:
+            row = _cam(camera_id)
+            row["gate_aberto_mono"] = now
+            row["estado_tocado"] = 1
+    except Exception as exc:
+        _report_fault(exc)
+
+
+def note_pessoa_confirmada(camera_id: int) -> None:
+    """Uma amostra so se havia marco de abertura. Sem marco, nao grava zero."""
+    if not _enabled:
+        return
+    try:
+        now = time.monotonic()
+        with _lock:
+            row = _cam(camera_id)
+            row["estado_tocado"] = 1
+            aberto = row.get("gate_aberto_mono")
+            row["gate_aberto_mono"] = None
+            if aberto is None:
+                return
+            delta = now - aberto
+            if delta < 0:
+                return
+            row["confirmacao_s"].append(delta)
+    except Exception as exc:
+        _report_fault(exc)
+
+
+def descartar_confirmacao_pendente(camera_id: int) -> None:
+    """Reconexao ou verificacao sem pessoa. Nao zera os acumulados da janela."""
     if not _enabled:
         return
     try:
         with _lock:
-            _cam(camera_id)["gate"] = str(state or "")
+            row = _cameras.get(int(camera_id))
+            if row is not None:
+                row["gate_aberto_mono"] = None
     except Exception as exc:
         _report_fault(exc)
 
@@ -479,16 +586,26 @@ def _reset_window_locked() -> None:
         width = int(row.get("width") or 0)
         height = int(row.get("height") or 0)
         motion_at = float(row["motion_at"] or 0.0)
-        if motion_at or (width > 0 and height > 0):
-            kept.append((cid, motion_at, width, height))
+        estado_atual = str(row.get("estado_atual") or "")
+        estado_desde = row.get("estado_desde")
+        gate_aberto_mono = row.get("gate_aberto_mono")
+        if motion_at or (width > 0 and height > 0) or estado_atual or gate_aberto_mono is not None:
+            kept.append(
+                (cid, motion_at, width, height, estado_atual, estado_desde, gate_aberto_mono)
+            )
     _cameras.clear()
-    for cid, motion_at, width, height in kept:
+    for cid, motion_at, width, height, estado_atual, estado_desde, gate_aberto_mono in kept:
         row = _cam(cid)
         if motion_at:
             row["motion_at"] = motion_at
         if width > 0 and height > 0:
             row["width"] = width
             row["height"] = height
+        if estado_atual:
+            row["estado_atual"] = estado_atual
+            row["estado_desde"] = estado_desde
+        if gate_aberto_mono is not None:
+            row["gate_aberto_mono"] = gate_aberto_mono
     _batches = 0
     _batch_s = 0.0
     _jobs_dropped = 0
@@ -501,6 +618,10 @@ def collect_lines(elapsed_sec: float) -> list[str]:
     elapsed = elapsed_sec if elapsed_sec > 0 else 0.0
     cpu, rss = _sample_proc()
     with _lock:
+        agora_mono = time.monotonic()
+        for row in _cameras.values():
+            if int(row.get("estado_tocado") or 0):
+                _fechar_intervalo_estado(row, agora_mono)
         cameras = {cid: dict(row) for cid, row in _cameras.items()}
         for row in cameras.values():
             row["infer_s"] = list(row["infer_s"])
@@ -509,6 +630,7 @@ def collect_lines(elapsed_sec: float) -> list[str]:
             row["yolo_total_s"] = list(row.get("yolo_total_s") or [])
             row["read_interval_s"] = list(row.get("read_interval_s") or [])
             row["event_ms"] = list(row["event_ms"])
+            row["confirmacao_s"] = list(row.get("confirmacao_s") or [])
         snap = _snapshot_globals()
         _reset_window_locked()
     linhas = [_format_process(cpu, rss, snap)]
@@ -581,6 +703,49 @@ def _fmt_ms(value: Optional[float]) -> str:
     return _fmt(value, 1)
 
 
+def _tempo_estado(row: dict, nome: str) -> str:
+    if int(row.get(f"viu_{nome}") or 0) <= 0:
+        return "-"
+    return _fmt(float(row.get(f"tempo_{nome}_s") or 0.0) * 1000.0, 1)
+
+
+def _format_estado(row: dict) -> str:
+    observou = bool(row.get("estado_atual")) or any(
+        int(row.get(f"viu_{nome}") or 0) > 0 for nome in _ESTADOS
+    )
+    transicoes = int(row.get("transicoes_estado") or 0)
+    if observou or transicoes:
+        transicoes_txt = str(transicoes)
+    else:
+        transicoes_txt = "-"
+    contou = observou or any(int(row.get(f"infer_{nome}") or 0) > 0 for nome in _ESTADOS)
+    contou = contou or int(row.get("inferencias_evitadas") or 0) > 0
+    if contou:
+        partes = ",".join(
+            f"{nome}:{int(row.get(f'infer_{nome}') or 0)}" for nome in _ESTADOS
+        )
+        infer_txt = partes
+        evitadas_txt = str(int(row.get("inferencias_evitadas") or 0))
+    else:
+        infer_txt = "-"
+        evitadas_txt = "-"
+    amostras = row.get("confirmacao_s") or []
+    if amostras:
+        media = sum(float(item) for item in amostras) / len(amostras) * 1000.0
+        confirmacao_txt = _fmt(media, 1)
+    else:
+        confirmacao_txt = "-"
+    return (
+        f"tempo_ocioso_ms={_tempo_estado(row, 'ocioso')} "
+        f"tempo_verificando_ms={_tempo_estado(row, 'verificando')} "
+        f"tempo_acompanhando_ms={_tempo_estado(row, 'acompanhando')} "
+        f"transicoes_estado={transicoes_txt} "
+        f"inferencias_por_estado={infer_txt} "
+        f"inferencias_evitadas={evitadas_txt} "
+        f"tempo_confirmacao_pessoa_ms={confirmacao_txt}"
+    )
+
+
 def _format_camera(cid: int, row: dict, elapsed: float) -> Optional[str]:
     frames_ok = int(row["frames_ok"])
     mog2_n = int(row["mog2_n"])
@@ -589,6 +754,11 @@ def _format_camera(cid: int, row: dict, elapsed: float) -> Optional[str]:
     events = int(row["events"])
     infer_dropped = int(row.get("infer_dropped") or 0)
     intervals = row.get("read_interval_s") or []
+    viu_estado = any(int(row.get(f"viu_{nome}") or 0) > 0 for nome in _ESTADOS)
+    transicoes = int(row.get("transicoes_estado") or 0)
+    evitadas = int(row.get("inferencias_evitadas") or 0)
+    infer_estado = sum(int(row.get(f"infer_{nome}") or 0) for nome in _ESTADOS)
+    confirmacoes = row.get("confirmacao_s") or []
     if (
         frames_ok == 0
         and mog2_n == 0
@@ -597,6 +767,11 @@ def _format_camera(cid: int, row: dict, elapsed: float) -> Optional[str]:
         and events == 0
         and infer_dropped == 0
         and not intervals
+        and not viu_estado
+        and transicoes == 0
+        and evitadas == 0
+        and infer_estado == 0
+        and not confirmacoes
     ):
         return None
     rate = elapsed if elapsed > 0 else 1.0
@@ -662,7 +837,8 @@ def _format_camera(cid: int, row: dict, elapsed: float) -> Optional[str]:
         f"infer_descartados={infer_dropped} "
         f"gate={gate} "
         f"eventos={events} "
-        f"movimento_ate_evento_ms={_fmt(ev_ms, 1) if ev_ms is not None else '-'}"
+        f"movimento_ate_evento_ms={_fmt(ev_ms, 1) if ev_ms is not None else '-'} "
+        f"{_format_estado(row)}"
     )
 
 

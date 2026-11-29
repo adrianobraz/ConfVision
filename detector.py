@@ -25,6 +25,9 @@ from detection_metrics import (
     note_capture_closed,
     note_capture_opened,
     note_frame_size,
+    descartar_confirmacao_pendente,
+    note_gate_aberto,
+    note_pessoa_confirmada,
     record_discard,
     record_gate,
     record_infer_dropped,
@@ -37,6 +40,7 @@ from detection_metrics import (
 )
 from inference_scheduler import InferRequest, InferenceScheduler
 from motion_detect import create_motion_detector, frame_has_motion
+from motion_gate import aplicar_resultado, gate_aberto, nome_estado, novo_gate, registrar_movimento
 from rtsp_backoff import after_open_failure, after_open_success, wait_if_backoff
 
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
@@ -114,11 +118,7 @@ class PersonDetector:
         return cap
 
     def _reset_motion_gate(self):
-        return {
-            "yolo_ligado": False,
-            "motion_pending_verify": False,
-            "miss_streak": 0,
-        }
+        return novo_gate()
 
     def _handle_detection(self, job: InferRequest, results, lock_wait_s: float, infer_s: float):
         camera_id = job.camera_id
@@ -174,21 +174,21 @@ class PersonDetector:
 
             dentro_agora = best_conf >= conf_min and pessoas_match > 0
             with job.gate_lock:
-                gate = job.gate
-                if YOLO_ONLY_ON_MOTION:
-                    if dentro_agora:
-                        gate["motion_pending_verify"] = False
-                        gate["miss_streak"] = 0
-                    elif gate["motion_pending_verify"]:
-                        gate["yolo_ligado"] = False
-                        gate["motion_pending_verify"] = False
-                        gate["miss_streak"] = 0
-                    else:
-                        gate["miss_streak"] += 1
-                        if gate["miss_streak"] >= max(1, YOLO_MOTION_MISS_FRAMES):
-                            gate["yolo_ligado"] = False
-                            gate["miss_streak"] = 0
-                gate_open = bool(gate["yolo_ligado"])
+                antes = nome_estado(job.gate, YOLO_ONLY_ON_MOTION)
+                aplicar_resultado(
+                    job.gate,
+                    dentro_agora,
+                    YOLO_MOTION_MISS_FRAMES,
+                    YOLO_ONLY_ON_MOTION,
+                )
+                depois = nome_estado(job.gate, YOLO_ONLY_ON_MOTION)
+                gate_open = gate_aberto(job.gate)
+            if antes != depois:
+                record_gate(camera_id, depois)
+                if antes == "verificando" and depois == "acompanhando":
+                    note_pessoa_confirmada(camera_id)
+                elif antes == "verificando":
+                    descartar_confirmacao_pendente(camera_id)
 
             agora = job.captured_at
             if agora - session["ultimo_diag"] >= 15:
@@ -352,21 +352,12 @@ class PersonDetector:
             size_noted = False
             last_read_mono = None
 
-            def _observe_gate():
+            def _observe_gate(ciclo: str = ""):
                 if not measure:
                     return
-                if not YOLO_ONLY_ON_MOTION:
-                    record_gate(camera_id, "desligado")
-                    return
                 with session["gate_lock"]:
-                    gate_now = session["gate"]
-                    if not gate_now["yolo_ligado"]:
-                        state = "ocioso"
-                    elif gate_now["motion_pending_verify"]:
-                        state = "verificando"
-                    else:
-                        state = "acompanhando"
-                record_gate(camera_id, state)
+                    state = nome_estado(session["gate"], YOLO_ONLY_ON_MOTION)
+                record_gate(camera_id, state, ciclo)
 
             while should_continue():
                 if measure:
@@ -407,6 +398,10 @@ class PersonDetector:
                     last_read_mono = None
                     with session["gate_lock"]:
                         session["gate"] = self._reset_motion_gate()
+                        estado = nome_estado(session["gate"], YOLO_ONLY_ON_MOTION)
+                    if measure:
+                        descartar_confirmacao_pendente(camera_id)
+                        record_gate(camera_id, estado)
                     if YOLO_ONLY_ON_MOTION:
                         motion_fgbg, motion_kernel = create_motion_detector()
                         motion_buffers = {}
@@ -435,27 +430,25 @@ class PersonDetector:
                             record_motion_stages(camera_id, timings)
                         if moved:
                             with session["gate_lock"]:
-                                gate_now = session["gate"]
-                                if not gate_now["yolo_ligado"]:
-                                    gate_now["yolo_ligado"] = True
-                                    gate_now["motion_pending_verify"] = True
-                                    gate_now["miss_streak"] = 0
-                                    if measure:
-                                        mark_motion(camera_id, agora)
+                                abriu = registrar_movimento(session["gate"])
+                            if abriu and measure:
+                                mark_motion(camera_id, agora)
+                                note_gate_aberto(camera_id)
                     with session["gate_lock"]:
-                        gate_open = bool(session["gate"]["yolo_ligado"])
+                        gate_open = gate_aberto(session["gate"])
                     if not gate_open:
                         if measure and not ran_mog2:
                             record_discard(camera_id)
-                        _observe_gate()
+                        _observe_gate("evitada")
                         continue
 
                 if frame_index % FRAME_SKIP != 0:
                     if measure and not ran_mog2:
                         record_discard(camera_id)
-                    _observe_gate()
+                    _observe_gate("evitada")
                     continue
 
+                _observe_gate("solicitada")
                 self._dispatch_infer(
                     frame,
                     session,
@@ -469,13 +462,13 @@ class PersonDetector:
                     should_continue,
                     agora,
                 )
-                _observe_gate()
         finally:
             if session is not None:
                 session["generation"] += 1
                 scheduler = getattr(self, "_scheduler", None)
                 if scheduler is not None:
                     scheduler.invalidate(camera_id)
+                descartar_confirmacao_pendente(camera_id)
             if opened:
                 note_capture_closed(camera_id)
             if cap is not None:
