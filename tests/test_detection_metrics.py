@@ -12,6 +12,22 @@ from event_queue import EventJob, MemoryEventQueue
 from scheduler_queue import MemorySchedulerQueue, YoloJob
 
 
+def _area_minima():
+    return [
+        {
+            "ativo": True,
+            "nome": "Area",
+            "poligono_json": {
+                "pontos": [
+                    {"x": 0, "y": 0},
+                    {"x": 1, "y": 0},
+                    {"x": 0, "y": 1},
+                ]
+            },
+        }
+    ]
+
+
 def setup_function():
     detection_metrics.stop_reporter()
     detection_metrics.configure(True, 30)
@@ -359,7 +375,7 @@ def test_detector_mede_uma_vez_por_conexao_e_segue_o_frame(monkeypatch):
         0.5,
         30,
         lambda *_a: None,
-        [],
+        _area_minima(),
         should_continue,
         "ambos",
         5,

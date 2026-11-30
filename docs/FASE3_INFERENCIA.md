@@ -13,7 +13,7 @@ Agora, com `YOLO_INFER_DECOUPLED=1` (padrão):
 3. Uma thread só, `yolo-infer`, chama a mesma instância do modelo, com o mesmo lock. Não há duas inferências ao mesmo tempo.
 4. O resultado volta para a câmera que originou o frame. Classe, confiança, área, cooldown e evento usam o mesmo código de antes.
 
-`YOLO_INFER_DECOUPLED=0` devolve o lock para dentro do ciclo da câmera. As regras de detecção não mudam de lugar: ficam em `PersonDetector._handle_detection`.
+`YOLO_INFER_DECOUPLED=0` devolve o lock para dentro do ciclo da câmera. As regras de detecção não mudam de lugar: ficam em `PersonDetector._handle_detection`. A regra de evento vigente está em [FASE4_DETECCAO.md](./FASE4_DETECCAO.md).
 
 O modelo não foi trocado. Não há ONNX, TensorRT nem segundo YOLO. O MOG2, as URLs, o MediaMTX, o relay, o banco e as APIs não foram alterados.
 

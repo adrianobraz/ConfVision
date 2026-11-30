@@ -7,8 +7,8 @@ import cv2
 import numpy as np
 from ultralytics import YOLO
 
-from area_utils import areas_ativas, find_area_for_box, normalize_modo_deteccao
-from detection_overlay import overlay_boxes_and_bbox_json
+from area_utils import areas_ativas, find_area_for_box, modo_efetivo, normalize_modo_deteccao
+from detection_overlay import anotar_transicao, boxes_to_bbox_json, draw_person_boxes_on_frame
 from config import (
     FRAME_SKIP,
     YOLO_DEVICE,
@@ -41,6 +41,7 @@ from detection_metrics import (
 from inference_scheduler import InferRequest, InferenceScheduler
 from motion_detect import create_motion_detector, frame_has_motion
 from motion_gate import aplicar_resultado, gate_aberto, nome_estado, novo_gate, registrar_movimento
+from person_track import filtrar_modo, limpar_rastreador, novo_rastreador, observar, precisa_acompanhar
 from rtsp_backoff import after_open_failure, after_open_success, wait_if_backoff
 
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
@@ -139,14 +140,12 @@ class PersonDetector:
                 return
             frame = job.frame
             h, w = frame.shape[:2]
-            best_conf = 0.0
-            best_area = None
             pessoas = 0
-            pessoas_match = 0
             boxes = getattr(results, "boxes", None) or []
             modo = job.modo
             zonas = job.zonas
             conf_min = job.conf_min
+            deteccoes = []
 
             for box in boxes:
                 if int(box.cls[0]) != 0:
@@ -156,28 +155,34 @@ class PersonDetector:
                     continue
                 pessoas += 1
                 area = find_area_for_box(box, w, h, zonas) if zonas else None
+                xy = box.xyxy[0].tolist()
+                deteccoes.append(
+                    {
+                        "bbox": (float(xy[0]), float(xy[1]), float(xy[2]), float(xy[3])),
+                        "dentro": area is not None,
+                        "conf": conf,
+                        "area": area,
+                    }
+                )
 
-                bate = False
-                if modo == "ambos":
-                    bate = True
-                elif modo == "fora":
-                    bate = area is None
-                else:
-                    bate = area is not None
-
-                if not bate:
-                    continue
-                pessoas_match += 1
-                if conf > best_conf:
-                    best_conf = conf
-                    best_area = area
-
-            dentro_agora = best_conf >= conf_min and pessoas_match > 0
+            rastreador = session.get("rastreador")
+            if rastreador is None:
+                rastreador = novo_rastreador()
+                session["rastreador"] = rastreador
+            transicoes = observar(
+                rastreador,
+                session["generation"],
+                deteccoes,
+                YOLO_MOTION_MISS_FRAMES,
+                job.captured_at,
+            )
+            eventos = filtrar_modo(transicoes, modo)
+            acompanhar = precisa_acompanhar(rastreador)
             with job.gate_lock:
                 antes = nome_estado(job.gate, YOLO_ONLY_ON_MOTION)
                 aplicar_resultado(
                     job.gate,
-                    dentro_agora,
+                    acompanhar,
                     YOLO_MOTION_MISS_FRAMES,
                     YOLO_ONLY_ON_MOTION,
                 )
@@ -193,10 +198,15 @@ class PersonDetector:
             agora = job.captured_at
             if agora - session["ultimo_diag"] >= 15:
                 session["ultimo_diag"] = agora
-                if dentro_agora:
-                    area_nome = (best_area or {}).get("nome") or (best_area or {}).get("id") or "-"
+                pessoas_dentro = sum(1 for item in deteccoes if item["dentro"])
+                if eventos:
                     print(
-                        f"[DETECT] match modo={modo} area={area_nome} conf={best_conf:.2f} "
+                        f"[DETECT] transicoes={len(eventos)} modo={modo} "
+                        f"pessoas={pessoas} url={job.rtsp_url}"
+                    )
+                elif pessoas_dentro:
+                    print(
+                        f"[DETECT] pessoa dentro sem transicao modo={modo} "
                         f"pessoas={pessoas} url={job.rtsp_url}"
                     )
                 elif pessoas:
@@ -213,22 +223,25 @@ class PersonDetector:
                         f"[DETECT] movimento sem pessoa — gate off modo={modo} url={job.rtsp_url}"
                     )
 
-            if not dentro_agora or (agora - session["ultimo_evento"] < job.cooldown_sec):
-                return
             if session["generation"] != job.generation or not job.should_continue():
                 return
-            session["ultimo_evento"] = agora
-            frame_snapshot, bbox_json = overlay_boxes_and_bbox_json(
-                frame, results, conf_min, zonas, modo
-            )
-            if metrics_enabled():
-                mark_event(camera_id, time.time())
-            job.on_person(best_conf, frame_snapshot, best_area, bbox_json)
-            area_nome = (best_area or {}).get("nome") or (best_area or {}).get("id") or modo
-            print(
-                f"[EVENTO] pessoa modo={modo} area={area_nome} "
-                f"conf={best_conf:.2f} url={job.rtsp_url}"
-            )
+            for evento in eventos:
+                x1, y1, x2, y2 = evento["bbox"]
+                caixa = (int(x1), int(y1), int(x2), int(y2), float(evento["conf"]))
+                frame_snapshot = draw_person_boxes_on_frame(frame, [caixa])
+                bbox_json = anotar_transicao(
+                    boxes_to_bbox_json([caixa], w, h),
+                    evento["tipo"],
+                )
+                if metrics_enabled():
+                    mark_event(camera_id, time.time())
+                job.on_person(evento["conf"], frame_snapshot, evento.get("area"), bbox_json)
+                area = evento.get("area") or {}
+                area_nome = area.get("nome") or area.get("id") or modo
+                print(
+                    f"[EVENTO] pessoa modo={modo} transicao={evento['tipo']} "
+                    f"area={area_nome} conf={evento['conf']:.2f} url={job.rtsp_url}"
+                )
         except Exception as exc:
             print(f"[YOLO] resultado isolado camera={camera_id}: {exc}", flush=True)
 
@@ -302,8 +315,9 @@ class PersonDetector:
             should_continue = lambda: True
 
         modo = normalize_modo_deteccao(modo_deteccao)
+        efetivo = modo_efetivo(modo)
         zonas = areas_ativas(areas)
-        if modo != "ambos" and not zonas:
+        if efetivo != "ambos" and not zonas:
             print(f"[AREA] sem area ativa — deteccao ignorada: {rtsp_url}")
             return
 
@@ -340,10 +354,12 @@ class PersonDetector:
                 "ultimo_diag": 0.0,
                 "gate": gate,
                 "gate_lock": threading.Lock(),
+                "rastreador": novo_rastreador(),
             }
 
             print(
                 f"[OK] Stream aberto: {rtsp_url} areas={len(zonas)} modo={modo} "
+                f"efetivo={efetivo} "
                 f"motion_gate={'sim' if YOLO_ONLY_ON_MOTION else 'nao'}"
             )
             frame_index = 0
@@ -378,6 +394,8 @@ class PersonDetector:
                     falhas += 1
                     print(f"[WARN] Frame perdido ({falhas}x), reconectando: {rtsp_url}")
                     session["generation"] += 1
+                    if session.get("rastreador") is not None:
+                        limpar_rastreador(session["rastreador"])
                     scheduler = getattr(self, "_scheduler", None)
                     if scheduler is not None:
                         scheduler.invalidate(camera_id)
@@ -465,6 +483,8 @@ class PersonDetector:
         finally:
             if session is not None:
                 session["generation"] += 1
+                if session.get("rastreador") is not None:
+                    limpar_rastreador(session["rastreador"])
                 scheduler = getattr(self, "_scheduler", None)
                 if scheduler is not None:
                     scheduler.invalidate(camera_id)

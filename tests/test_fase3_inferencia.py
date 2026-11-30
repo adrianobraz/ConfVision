@@ -16,6 +16,22 @@ sys.modules.setdefault("ultralytics", ultralytics)
 
 import detection_metrics
 import detector as detector_mod
+
+
+def _area_minima():
+    return [
+        {
+            "ativo": True,
+            "nome": "Area",
+            "poligono_json": {
+                "pontos": [
+                    {"x": 0, "y": 0},
+                    {"x": 1, "y": 0},
+                    {"x": 0, "y": 1},
+                ]
+            },
+        }
+    ]
 import rtsp_backoff as rb
 from inference_scheduler import InferRequest, InferenceScheduler
 
@@ -191,12 +207,7 @@ def test_segunda_chamada_nao_repete_o_custo_inicial():
     assert second < model.times[0] / 2
 
 
-def test_classe_confianca_cooldown_e_area(monkeypatch):
-    monkeypatch.setattr(
-        detector_mod,
-        "overlay_boxes_and_bbox_json",
-        lambda frame, results, conf, zonas, modo: (frame, "{}"),
-    )
+def test_classe_confianca_cooldown_e_area():
     person = _person()
     frame = np.zeros((100, 100, 3), np.uint8)
     session = _session()
@@ -211,9 +222,7 @@ def test_classe_confianca_cooldown_e_area(monkeypatch):
 
     job, events = _job(person, session, frame, captured_at=1000, cooldown=30)
     person._handle_detection(job, Results([Box(0, 0.80, (40, 40, 60, 80))]), 0.0, 0.01)
-    assert len(events) == 1
-    assert events[0][0] == 0.80
-    assert events[0][1] is frame
+    assert events == []
 
     job, events = _job(person, session, frame, captured_at=1010, cooldown=30)
     person._handle_detection(job, Results([Box(0, 0.91, (40, 40, 60, 80))]), 0.0, 0.01)
@@ -240,17 +249,32 @@ def test_classe_confianca_cooldown_e_area(monkeypatch):
     job, events = _job(
         person, dentro, frame, captured_at=2000, modo="dentro", zonas=[polygon]
     )
-    person._handle_detection(job, Results([Box(0, 0.88, (80, 80, 95, 95))]), 0.0, 0.01)
+    person._handle_detection(job, Results([Box(0, 0.88, (60, 60, 75, 75))]), 0.0, 0.01)
+    assert events == []
+    job, events = _job(
+        person, dentro, frame, captured_at=2001, modo="dentro", zonas=[polygon]
+    )
+    person._handle_detection(job, Results([Box(0, 0.88, (68, 68, 88, 90))]), 0.0, 0.01)
+    assert events == []
+    job, events = _job(
+        person, dentro, frame, captured_at=2002, modo="dentro", zonas=[polygon]
+    )
+    person._handle_detection(job, Results([Box(0, 0.88, (68, 68, 88, 90))]), 0.0, 0.01)
     assert len(events) == 1
+    assert events[0][0] == 0.88
     assert events[0][2]["nome"] == "Area principal"
+    assert events[0][1].shape == frame.shape
 
     fora = _session()
     job, events = _job(person, fora, frame, captured_at=3000, modo="fora", zonas=[polygon])
     person._handle_detection(job, Results([Box(0, 0.88, (80, 80, 95, 95))]), 0.0, 0.01)
     assert events == []
-    job, events = _job(person, fora, frame, captured_at=3000, modo="fora", zonas=[polygon])
-    person._handle_detection(job, Results([Box(0, 0.77, (0, 0, 5, 5))]), 0.0, 0.01)
-    assert len(events) == 1
+    job, events = _job(person, fora, frame, captured_at=3001, modo="fora", zonas=[polygon])
+    person._handle_detection(job, Results([Box(0, 0.77, (50, 80, 85, 95))]), 0.0, 0.01)
+    assert events == []
+    job, events = _job(person, fora, frame, captured_at=3002, modo="fora", zonas=[polygon])
+    person._handle_detection(job, Results([Box(0, 0.77, (50, 80, 85, 95))]), 0.0, 0.01)
+    assert events == []
 
 
 def test_gate_fecha_abre_e_ignora_resultado_velho():
@@ -271,7 +295,19 @@ def test_gate_fecha_abre_e_ignora_resultado_velho():
 
     gate = {"yolo_ligado": True, "motion_pending_verify": True, "miss_streak": 0}
     session = _session(gate=gate)
-    job, events = _job(person, session, frame, captured_at=10)
+    zona = {
+        "ativo": True,
+        "nome": "Area",
+        "poligono_json": {
+            "pontos": [
+                {"x": 0, "y": 0},
+                {"x": 30, "y": 0},
+                {"x": 30, "y": 30},
+                {"x": 0, "y": 30},
+            ]
+        },
+    }
+    job, events = _job(person, session, frame, captured_at=10, zonas=[zona])
     person._handle_detection(job, Results([Box(0, 0.9, (1, 1, 4, 4))]), 0.0, 0.01)
     assert gate["yolo_ligado"] is True
     assert gate["motion_pending_verify"] is False
@@ -438,7 +474,7 @@ def test_frame_skip_permanece_no_ciclo(monkeypatch):
         0.5,
         30,
         lambda *_args: None,
-        [],
+        _area_minima(),
         lambda: state["left"] > 0,
         "ambos",
         11,
@@ -489,7 +525,7 @@ def _run_pair(monkeypatch, person, pace, seconds):
                 0.5,
                 30,
                 lambda *_args: None,
-                [],
+                _area_minima(),
                 lambda: time.monotonic() < deadline,
                 "ambos",
                 camera_id,

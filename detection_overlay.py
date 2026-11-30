@@ -112,6 +112,20 @@ def boxes_to_bbox_json(
     return json.dumps(items, ensure_ascii=False)
 
 
+def anotar_transicao(bbox_json: str, transicao: str) -> str:
+    """Acrescenta entrada ou saida em cada caixa. A lista e os campos antigos ficam."""
+    try:
+        data = json.loads(bbox_json) if bbox_json else []
+    except (json.JSONDecodeError, TypeError):
+        return bbox_json
+    if not isinstance(data, list):
+        return bbox_json
+    for item in data:
+        if isinstance(item, dict):
+            item["transicao"] = transicao
+    return json.dumps(data, ensure_ascii=False)
+
+
 def _corner_len(x1: int, y1: int, x2: int, y2: int) -> int:
     bw = max(1, x2 - x1)
     bh = max(1, y2 - y1)

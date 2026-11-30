@@ -96,13 +96,21 @@ def normalize_modo_deteccao(valor: Any) -> str:
     return "dentro"
 
 
+def modo_efetivo(_modo: str) -> str:
+    """Regra provisoria: qualquer opcao do combo e processada como dentro.
+
+    O valor cadastrado nao e alterado. Fora e Ambos nao têm efeito proprio.
+    """
+    return "dentro"
+
+
 def camera_elegivel_analitico(camera: dict) -> bool:
     """True se a camera deve rodar no worker analitico."""
     if camera.get("analitico_pausado"):
         return False
     if camera.get("captura_analitico", True) is False:
         return False
-    modo = normalize_modo_deteccao(camera.get("modo_deteccao"))
+    modo = modo_efetivo(normalize_modo_deteccao(camera.get("modo_deteccao")))
     if modo == "ambos":
         return True
     return bool(areas_ativas(camera.get("areas")))

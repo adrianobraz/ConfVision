@@ -16,7 +16,13 @@ from config import (
     WORKER_SHARD_INDEX,
     WORKER_SHARD_TOTAL,
 )
-from area_utils import areas_ativas, camera_deve_rodar_thread, camera_elegivel_analitico, normalize_modo_deteccao
+from area_utils import (
+    areas_ativas,
+    camera_deve_rodar_thread,
+    camera_elegivel_analitico,
+    modo_efetivo,
+    normalize_modo_deteccao,
+)
 from capture import cancel_camera_captures, write_detection_snapshot
 from device_armed import is_dispositivo_armado, prefetch_armado
 from detector import PersonDetector
@@ -56,7 +62,7 @@ def loop_camera(camera, detector: PersonDetector, event_queue):
     url = rtsp_url_for_camera(camera)
     zonas = areas_ativas(camera.get("areas"))
 
-    if modo != "ambos" and not zonas:
+    if modo_efetivo(modo) != "ambos" and not zonas:
         print(f"[AREA] camera id={camera_id} sem area cadastrada — thread encerrada")
         return
 
