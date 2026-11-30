@@ -52,6 +52,37 @@ from rtsp_backoff import after_open_failure, after_open_success, wait_if_backoff
 
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
+# Intervalo minimo entre envios com acompanhamento estavel. Nao e o
+# relogio de permanencia: esse continua em cada trilha, por tempo real.
+INTERVALO_ACOMPANHANDO_SEG = 1.0
+
+
+def esquecer_intervalo_acompanhando(session: dict) -> None:
+    session["ultima_infer_acompanhando"] = None
+
+
+def adiar_inferencia_acompanhando(session: dict, agora_mono: float) -> bool:
+    """Adia o quadro so no acompanhamento estavel, uma vez por segundo.
+
+    A primeira inferencia desse estado sai na hora. Ocioso, verificando
+    e transicao pendente nao esperam. O carimbo e da camera e nao altera
+    trilhas nem o relogio de permanencia.
+    """
+    with session["gate_lock"]:
+        acompanhando = nome_estado(session["gate"], YOLO_ONLY_ON_MOTION) == "acompanhando"
+        pendente = bool(session.get("transicao_pendente"))
+    if not acompanhando or pendente:
+        esquecer_intervalo_acompanhando(session)
+        return False
+    ultima = session.get("ultima_infer_acompanhando")
+    if ultima is None:
+        session["ultima_infer_acompanhando"] = float(agora_mono)
+        return False
+    if float(agora_mono) - float(ultima) < INTERVALO_ACOMPANHANDO_SEG:
+        return True
+    session["ultima_infer_acompanhando"] = float(agora_mono)
+    return False
+
 
 def warmup_model(model, device: str, infer_lock: threading.Lock) -> float:
     """Uma inferencia em frame sintetico. Nao abre RTSP e nao gera evento."""
@@ -194,6 +225,10 @@ class PersonDetector:
                 )
                 depois = nome_estado(job.gate, YOLO_ONLY_ON_MOTION)
                 gate_open = gate_aberto(job.gate)
+                session["transicao_pendente"] = any(
+                    bool(trilha.get("pendente"))
+                    for trilha in (rastreador.get("trilhas") or [])
+                )
             if antes != depois:
                 record_gate(camera_id, depois)
                 if antes == "verificando" and depois == "acompanhando":
@@ -375,6 +410,7 @@ class PersonDetector:
                 "gate_lock": threading.Lock(),
                 "rastreador": novo_rastreador(),
                 "roi": novo_estado_roi(),
+                "transicao_pendente": False,
             }
 
             print(
@@ -416,6 +452,7 @@ class PersonDetector:
                     session["generation"] += 1
                     if session.get("rastreador") is not None:
                         limpar_rastreador(session["rastreador"])
+                    esquecer_intervalo_acompanhando(session)
                     scheduler = getattr(self, "_scheduler", None)
                     if scheduler is not None:
                         scheduler.invalidate(camera_id)
@@ -436,6 +473,7 @@ class PersonDetector:
                     last_read_mono = None
                     with session["gate_lock"]:
                         session["gate"] = self._reset_motion_gate()
+                        session["transicao_pendente"] = False
                         estado = nome_estado(session["gate"], YOLO_ONLY_ON_MOTION)
                     if measure:
                         descartar_confirmacao_pendente(camera_id)
@@ -486,6 +524,12 @@ class PersonDetector:
                         continue
 
                 if frame_index % FRAME_SKIP != 0:
+                    if measure and not ran_mog2:
+                        record_discard(camera_id)
+                    _observe_gate("evitada")
+                    continue
+
+                if adiar_inferencia_acompanhando(session, time.monotonic()):
                     if measure and not ran_mog2:
                         record_discard(camera_id)
                     _observe_gate("evitada")
