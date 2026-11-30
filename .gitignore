@@ -10,3 +10,5 @@ __pycache__/
 venv/
 *.pt
 !yolov8n.pt
+
+.backups/
