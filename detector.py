@@ -11,6 +11,7 @@ from area_utils import areas_ativas, find_area_for_box, modo_efetivo, normalize_
 from detection_overlay import anotar_transicao, boxes_to_bbox_json, draw_person_boxes_on_frame
 from config import (
     FRAME_SKIP,
+    MOTION_ROI_MARGIN_PCT,
     YOLO_DEVICE,
     YOLO_INFER_DECOUPLED,
     YOLO_MODEL,
@@ -39,7 +40,12 @@ from detection_metrics import (
     register_queue,
 )
 from inference_scheduler import InferRequest, InferenceScheduler
-from motion_detect import create_motion_detector, frame_has_motion
+from motion_detect import (
+    avaliar_movimento,
+    create_motion_detector,
+    descartar_roi,
+    novo_estado_roi,
+)
 from motion_gate import aplicar_resultado, gate_aberto, nome_estado, novo_gate, registrar_movimento
 from person_track import filtrar_modo, limpar_rastreador, novo_rastreador, observar, precisa_acompanhar
 from rtsp_backoff import after_open_failure, after_open_success, wait_if_backoff
@@ -234,7 +240,7 @@ class PersonDetector:
                     evento["tipo"],
                 )
                 if metrics_enabled():
-                    mark_event(camera_id, time.time())
+                    mark_event(camera_id, time.time(), evento.get("tipo"))
                 job.on_person(evento["conf"], frame_snapshot, evento.get("area"), bbox_json)
                 area = evento.get("area") or {}
                 area_nome = area.get("nome") or area.get("id") or modo
@@ -310,6 +316,7 @@ class PersonDetector:
         should_continue: Optional[Callable[[], bool]] = None,
         modo_deteccao: str = "dentro",
         camera_id: int = 0,
+        zonas_fonte=None,
     ):
         if should_continue is None:
             should_continue = lambda: True
@@ -317,6 +324,18 @@ class PersonDetector:
         modo = normalize_modo_deteccao(modo_deteccao)
         efetivo = modo_efetivo(modo)
         zonas = areas_ativas(areas)
+
+        def _ler_zonas():
+            nonlocal zonas
+            if zonas_fonte is None:
+                return zonas
+            try:
+                novas = areas_ativas(zonas_fonte() or [])
+            except Exception:
+                return zonas
+            zonas = novas
+            return zonas
+
         if efetivo != "ambos" and not zonas:
             print(f"[AREA] sem area ativa — deteccao ignorada: {rtsp_url}")
             return
@@ -355,6 +374,7 @@ class PersonDetector:
                 "gate": gate,
                 "gate_lock": threading.Lock(),
                 "rastreador": novo_rastreador(),
+                "roi": novo_estado_roi(),
             }
 
             print(
@@ -423,12 +443,14 @@ class PersonDetector:
                     if YOLO_ONLY_ON_MOTION:
                         motion_fgbg, motion_kernel = create_motion_detector()
                         motion_buffers = {}
+                    descartar_roi(session["roi"])
                     continue
 
                 falhas = 0
                 frame_index += 1
                 agora = time.time()
                 ran_mog2 = False
+                zonas = _ler_zonas()
 
                 if YOLO_ONLY_ON_MOTION:
                     if frame_index % max(1, YOLO_MOTION_FRAME_SKIP) == 0:
@@ -436,11 +458,14 @@ class PersonDetector:
                         timings = {} if measure else None
                         if measure:
                             t_mog2 = time.perf_counter()
-                        moved = frame_has_motion(
+                        moved, motion_fgbg, motion_kernel, motion_buffers = avaliar_movimento(
                             frame,
                             motion_fgbg,
                             motion_kernel,
-                            buffers=motion_buffers,
+                            motion_buffers,
+                            session["roi"],
+                            zonas,
+                            MOTION_ROI_MARGIN_PCT,
                             timings=timings,
                         )
                         if measure:

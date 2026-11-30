@@ -353,7 +353,10 @@ def test_detector_mede_uma_vez_por_conexao_e_segue_o_frame(monkeypatch):
     monkeypatch.setattr(detector_mod, "wait_if_backoff", lambda *_a, **_k: False)
     monkeypatch.setattr(detector_mod, "after_open_success", lambda *_a, **_k: None)
     monkeypatch.setattr(detector_mod, "after_open_failure", lambda *_a, **_k: 0)
-    monkeypatch.setattr(detector_mod, "frame_has_motion", lambda *_a, **_k: False)
+    def _sem_movimento(frame, fgbg, kernel, buffers, roi, zonas, margin, timings=None):
+        return False, fgbg, kernel, buffers
+
+    monkeypatch.setattr(detector_mod, "avaliar_movimento", _sem_movimento)
     monkeypatch.setattr(detector_mod, "note_frame_size", note)
     monkeypatch.setattr(
         detector_mod.PersonDetector,

@@ -26,6 +26,7 @@ from area_utils import (
 from capture import cancel_camera_captures, write_detection_snapshot
 from device_armed import is_dispositivo_armado, prefetch_armado
 from detector import PersonDetector
+from motion_detect import assinatura_zonas
 from detection_metrics import note_active_cameras, note_event_dropped, start_if_enabled
 from event_queue import EventJob, get_event_queue
 from sharding import shard_label
@@ -50,6 +51,7 @@ def _camera_cfg_key(camera: dict) -> str:
             str(camera.get("cooldown_seg") or ""),
             str(bool(camera.get("somente_armado"))),
             ",".join(area_ids),
+            assinatura_zonas(areas_ativas(areas)),
         ]
     )
 
@@ -126,10 +128,11 @@ def loop_camera(camera, detector: PersonDetector, event_queue):
                 conf_min,
                 cooldown,
                 on_person,
-                zonas,
+                camera.get("areas") or [],
                 should_continue,
-                modo_deteccao=modo,
-                camera_id=int(camera_id),
+                modo,
+                int(camera_id),
+                zonas_fonte=lambda: camera.get("areas"),
             )
         except Exception as exc:
             print(f"[ERRO] camera {camera_id}: {exc}")

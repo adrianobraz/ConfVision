@@ -180,6 +180,9 @@ MOTION_MOG2_HISTORY = int(os.getenv("MOTION_MOG2_HISTORY", "300"))
 MOTION_MOG2_THRESHOLD = int(os.getenv("MOTION_MOG2_THRESHOLD", "25"))
 MOTION_RECONNECT_SEC = int(os.getenv("MOTION_RECONNECT_SEC", "5"))
 MOTION_ANALYSIS_WIDTH = int(os.getenv("MOTION_ANALYSIS_WIDTH", "640"))
+# Folga ao redor da demarcacao, em porcentagem da largura ja reduzida do MOG2.
+# Valor inicial interno. Nao foi medido em camera real.
+MOTION_ROI_MARGIN_PCT = float(os.getenv("MOTION_ROI_MARGIN_PCT", "8"))
 
 # Timelapse Inteligente
 # Intervalo entre capturas de frame no modo timelapse (SEGUNDOS — 720 = 12 minutos)

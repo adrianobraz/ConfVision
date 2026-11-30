@@ -43,6 +43,20 @@ Quem está só fora não segura o gate. Quem está dentro, ou no meio da confirm
 - Duas caixas da mesma pessoa se fundem quando a menor está quase toda dentro da maior e os centros quase coincidem. Sobreposição parcial de duas pessoas não funde.
 - O caminho `YOLO_ARCH=distributed` não recebe esta regra. O `main.py` não o usa.
 
+## Máscara do Motion Gate
+
+A máscara só entra no MOG2, na imagem já reduzida. O YOLO continua recebendo o quadro inteiro. Não há recorte nem máscara na entrada do modelo.
+
+A região é a união dos polígonos ativos, mais uma folga. A folga é `MOTION_ROI_MARGIN_PCT`, em porcentagem da largura dessa imagem reduzida. O padrão interno é 8. Esse número não foi medido em câmera real. Ele existe para a pessoa ser vista ainda fora do polígono, na folga, antes de cruzar. Sem isso a primeira observação já nasce dentro e a entrada não sai.
+
+Sem polígono utilizável, com geometria inválida, máscara vazia ou erro ao montar, o gate vê o quadro inteiro.
+
+A máscara é refeita quando os polígonos, o tamanho da imagem ou a folga mudam. O MOG2 é recriado nesse momento, para não guardar fundo de fora da região. O primeiro quadro de um subtrator novo acende a imagem inteira e pode abrir o gate uma vez. Isso é de propósito: uma pessoa que já esteja na região nova não pode virar fundo sem ter sido vista. Nos quadros seguintes, só movimento dentro da região ou da folga abre o gate.
+
+A chave da câmera inclui a geometria. Editar o polígono sem trocar o id reinicia a thread no próximo sync, sem reinício manual do processo. Enquanto a thread segue, a leitura da área também atualiza a máscara. Reconexão descarta a máscara. Resultado de geração antiga não a troca.
+
+A regra dos eventos não muda. Quem aparece já dentro não emite entrada. O evento é a permanência aos 5 segundos. Quem atravessa a folga pode ser visto fora e, nas inferências seguintes, confirmar a entrada.
+
 ## Decisão futura
 
 Fora da área será um recurso premium, com implementação própria, numa implantação separada. Ambos será removido nessa mesma atualização. Até lá o cadastro dessas opções permanece, sem migração e sem efeito próprio no worker.

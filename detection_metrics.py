@@ -28,6 +28,12 @@ Resultado de outra geracao nao chega a este modulo.
 
 inferencias_evitadas conta um frame lido que nao foi enviado ao YOLO
 porque o gate estava fechado ou porque FRAME_SKIP nao autorizou o envio.
+
+fps_analisado e avaliacoes_movimento medem o Motion Gate (MOG2).
+inferencias mede model() concluido. Nao sao a mesma conta.
+frames_recebidos e o numero de leituras da janela. mog2_ms_p95 usa
+as mesmas amostras de mog2_ms_medio. eventos_entrada e
+eventos_permanencia separam o total eventos, sem mudar o evento.
 Nao conta falha de leitura, nem frame substituido no scheduler.
 tempo_confirmacao_pessoa_ms e a media das confirmacoes encerradas na
 janela. Sem confirmacao o campo fica ausente (-), nunca zero.
@@ -118,6 +124,7 @@ def _cam(camera_id: int) -> dict:
             "discarded": 0,
             "mog2_n": 0,
             "mog2_s": 0.0,
+            "mog2_samples": deque(maxlen=_SAMPLE_CAP),
             "resize_s": 0.0,
             "apply_s": 0.0,
             "threshold_s": 0.0,
@@ -135,6 +142,8 @@ def _cam(camera_id: int) -> dict:
             "motion_at": 0.0,
             "event_ms": deque(maxlen=_SAMPLE_CAP),
             "events": 0,
+            "eventos_entrada": 0,
+            "eventos_permanencia": 0,
             "gate": "",
             "width": 0,
             "height": 0,
@@ -202,6 +211,11 @@ def record_mog2(camera_id: int, seconds: float) -> None:
             row = _cam(camera_id)
             row["mog2_n"] += 1
             row["mog2_s"] += float(seconds)
+            amostras = row.get("mog2_samples")
+            if amostras is None:
+                amostras = deque(maxlen=_SAMPLE_CAP)
+                row["mog2_samples"] = amostras
+            amostras.append(float(seconds))
     except Exception as exc:
         _report_fault(exc)
 
@@ -483,7 +497,7 @@ def mark_motion(camera_id: int, at: float) -> None:
         _report_fault(exc)
 
 
-def mark_event(camera_id: int, at: float) -> None:
+def mark_event(camera_id: int, at: float, tipo: str | None = None) -> None:
     """Primeiro evento apos mark_motion. O marco e consumido."""
     if not _enabled:
         return
@@ -492,6 +506,10 @@ def mark_event(camera_id: int, at: float) -> None:
             row = _cam(camera_id)
             started = float(row["motion_at"] or 0.0)
             row["events"] += 1
+            if tipo == "entrada":
+                row["eventos_entrada"] = int(row.get("eventos_entrada") or 0) + 1
+            elif tipo == "permanencia":
+                row["eventos_permanencia"] = int(row.get("eventos_permanencia") or 0) + 1
             if started > 0:
                 row["event_ms"].append((float(at) - started) * 1000.0)
                 row["motion_at"] = 0.0
@@ -631,6 +649,7 @@ def collect_lines(elapsed_sec: float) -> list[str]:
             row["read_interval_s"] = list(row.get("read_interval_s") or [])
             row["event_ms"] = list(row["event_ms"])
             row["confirmacao_s"] = list(row.get("confirmacao_s") or [])
+            row["mog2_samples"] = list(row.get("mog2_samples") or [])
         snap = _snapshot_globals()
         _reset_window_locked()
     linhas = [_format_process(cpu, rss, snap)]
@@ -783,6 +802,7 @@ def _format_camera(cid: int, row: dict, elapsed: float) -> Optional[str]:
     ev_ms = (sum(ev) / len(ev)) if ev else None
     read_avg = (row["read_s"] / frames_ok * 1000.0) if frames_ok else None
     mog2_avg = (row["mog2_s"] / mog2_n * 1000.0) if mog2_n else None
+    _mog2_media, mog2_p95, _mog2_max = _stats_ms(row.get("mog2_samples") or [])
     motion_n = int(row.get("motion_n") or 0)
 
     def _stage(key: str):
@@ -806,7 +826,9 @@ def _format_camera(cid: int, row: dict, elapsed: float) -> Optional[str]:
         f"[METRICS] camera={cid} "
         f"{resolucao} "
         f"fps_recebido={frames_ok / rate:.2f} "
+        f"frames_recebidos={frames_ok} "
         f"fps_analisado={mog2_n / rate:.2f} "
+        f"avaliacoes_movimento={mog2_n} "
         f"inferencias={infer_n} "
         f"yolo_ms_medio={_fmt(avg, 1) if avg is not None else '-'} "
         f"yolo_ms_p95={_fmt(p95_ms, 1) if p95_ms is not None else '-'} "
@@ -827,6 +849,7 @@ def _format_camera(cid: int, row: dict, elapsed: float) -> Optional[str]:
         f"cap_read_interval_max_ms={_fmt_ms(gap_max)} "
         f"leitura_rtsp_ms_medio={_fmt(read_avg, 1) if read_avg is not None else '-'} "
         f"mog2_ms_medio={_fmt(mog2_avg, 1) if mog2_avg is not None else '-'} "
+        f"mog2_ms_p95={_fmt_ms(mog2_p95)} "
         f"resize_ms_medio={_fmt(_stage('resize_s'), 1) if motion_n else '-'} "
         f"mog2_apply_ms_medio={_fmt(_stage('apply_s'), 1) if motion_n else '-'} "
         f"threshold_ms_medio={_fmt(_stage('threshold_s'), 1) if motion_n else '-'} "
@@ -837,6 +860,8 @@ def _format_camera(cid: int, row: dict, elapsed: float) -> Optional[str]:
         f"infer_descartados={infer_dropped} "
         f"gate={gate} "
         f"eventos={events} "
+        f"eventos_entrada={int(row.get('eventos_entrada') or 0)} "
+        f"eventos_permanencia={int(row.get('eventos_permanencia') or 0)} "
         f"movimento_ate_evento_ms={_fmt(ev_ms, 1) if ev_ms is not None else '-'} "
         f"{_format_estado(row)}"
     )
