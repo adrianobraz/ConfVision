@@ -6,9 +6,13 @@ from capture import (
     cancel_camera_captures,
     capture_snapshot_jpeg_file,
     cleanup_work_dir,
+    discard_pending_clip,
     evento_work_dir,
     finalizar_captura,
     install_detection_snapshot,
+    pending_clip_path,
+    promote_clip_to_evento,
+    snapshot_yolo_disponivel,
     start_clip_capture,
     start_parallel_capture,
     try_iniciar_captura,
@@ -125,6 +129,10 @@ def processar_deteccao(
     snapshot_future = None
     t_clip = None
     clip_errors: dict[str, Exception] = {}
+    temp_clip_path: Path | None = None
+    usa_clip_antecipado = bool(
+        grava_foto and grava_video and snapshot_yolo_disponivel(snapshot_source)
+    )
     evento_id_local = evento_id
     terminal_notificado = False
     edge = False
@@ -139,6 +147,16 @@ def processar_deteccao(
             print(f"[CAPTURA] camera={camera_id} desativada antes do evento, ignorado")
             _discard_snapshot(snapshot_source)
             return
+
+        if usa_clip_antecipado:
+            temp_clip_path = pending_clip_path(camera_id)
+            t_clip, clip_errors = start_clip_capture(
+                rtsp, temp_clip_path, CLIP_DURACAO_SEG, camera_id=camera_id
+            )
+            print(
+                f"[CAPTURA] camera={camera_id} clip antecipado {CLIP_DURACAO_SEG}s "
+                f"(aguardando evento na API)"
+            )
 
         if evento_id_local:
             evento = evento_base or {"id": evento_id_local}
@@ -170,14 +188,29 @@ def processar_deteccao(
                 snapshot_key = evento_snapshot_key(id_franqueado, evento_id)
                 snapshot_future = submit_upload(snapshot_path, snapshot_key, "image/jpeg")
                 if grava_video:
-                    t_clip, clip_errors = start_clip_capture(
-                        rtsp, clip_path, CLIP_DURACAO_SEG, camera_id=camera_id
-                    )
-                    print(
-                        f"[CAPTURA] evento id={evento_id} gravando clip {CLIP_DURACAO_SEG}s "
-                        f"(snapshot ja subindo)"
-                    )
+                    if usa_clip_antecipado:
+                        print(
+                            f"[CAPTURA] evento id={evento_id} clip antecipado em andamento "
+                            f"(snapshot ja subindo)"
+                        )
+                    else:
+                        t_clip, clip_errors = start_clip_capture(
+                            rtsp, clip_path, CLIP_DURACAO_SEG, camera_id=camera_id
+                        )
+                        print(
+                            f"[CAPTURA] evento id={evento_id} gravando clip {CLIP_DURACAO_SEG}s "
+                            f"(snapshot ja subindo)"
+                        )
             elif grava_video:
+                if usa_clip_antecipado:
+                    cancel_camera_captures(camera_id)
+                    if t_clip is not None and t_clip.is_alive():
+                        t_clip.join(timeout=max(90, CLIP_DURACAO_SEG + 30))
+                    discard_pending_clip(temp_clip_path)
+                    temp_clip_path = None
+                    t_clip = None
+                    clip_errors = {}
+                    usa_clip_antecipado = False
                 print(
                     f"[CAPTURA] evento id={evento_id} camera={camera_id} rtsp={rtsp} "
                     f"fallback snapshot+clip paralelo ffmpeg"
@@ -215,8 +248,11 @@ def processar_deteccao(
     except Exception as exc:
         print(f"[ERRO] captura local evento camera={camera_id} evento={evento_id}: {exc}")
         traceback.print_exc()
+        if temp_clip_path is not None:
+            cancel_camera_captures(camera_id)
         if t_clip is not None and t_clip.is_alive():
-            t_clip.join()
+            t_clip.join(timeout=max(90, CLIP_DURACAO_SEG + 30))
+        discard_pending_clip(temp_clip_path)
         if snapshot_future:
             try:
                 snapshot_future.result(timeout=120)
@@ -290,6 +326,9 @@ def processar_deteccao(
 
         if t_clip is not None:
             t_clip.join()
+        if usa_clip_antecipado and temp_clip_path and temp_clip_path.exists():
+            promote_clip_to_evento(temp_clip_path, clip_path)
+
         if "clip" in clip_errors:
             err = clip_errors["clip"]
             if isinstance(err, CaptureCancelled) or (
@@ -299,6 +338,26 @@ def processar_deteccao(
                 print(f"[CAPTURA] camera={camera_id} desativada — clip evento={evento_id} cancelado")
                 if work_dir:
                     cleanup_work_dir(work_dir)
+                if usa_clip_antecipado:
+                    discard_pending_clip(temp_clip_path)
+                return
+            if usa_clip_antecipado and snapshot_url:
+                finalizar_evento(
+                    evento_id,
+                    snapshot_url=snapshot_url,
+                    video_url=None,
+                    status="pronto",
+                    clip_count=0,
+                    processado=False,
+                    bbox_json=bbox_json,
+                    edge=edge,
+                )
+                print(f"[CAPTURA] evento={evento_id} pronto snapshot (clip falhou, YOLO antecipado)")
+                if not for_sensor and not terminal_notificado and EVENT_STORE != "postgres":
+                    submit_terminal_notify(camera, evento_id, evento)
+                if work_dir:
+                    cleanup_work_dir(work_dir)
+                discard_pending_clip(temp_clip_path)
                 return
             raise err
         if not for_sensor and not is_camera_active(camera_id):
@@ -306,13 +365,38 @@ def processar_deteccao(
             print(f"[CAPTURA] camera={camera_id} desativada apos clip — evento={evento_id} erro")
             if work_dir:
                 cleanup_work_dir(work_dir)
+            if usa_clip_antecipado:
+                discard_pending_clip(temp_clip_path)
             return
 
         print(f"[CAPTURA] clip local ok evento={evento_id} bytes={clip_path.stat().st_size}")
 
         clip_key = evento_clip_key(id_franqueado, evento_id, 1)
         clip_future = submit_upload(clip_path, clip_key, "video/mp4")
-        video_url = clip_future.result()
+        if usa_clip_antecipado and snapshot_url:
+            try:
+                video_url = clip_future.result()
+            except Exception as clip_up_exc:
+                print(f"[ERRO] upload clip evento={evento_id}: {clip_up_exc}")
+                finalizar_evento(
+                    evento_id,
+                    snapshot_url=snapshot_url,
+                    video_url=None,
+                    status="pronto",
+                    clip_count=0,
+                    processado=False,
+                    bbox_json=bbox_json,
+                    edge=edge,
+                )
+                print(f"[CAPTURA] evento={evento_id} pronto snapshot (upload clip falhou, YOLO)")
+                if not for_sensor and not terminal_notificado and EVENT_STORE != "postgres":
+                    submit_terminal_notify(camera, evento_id, evento)
+                if work_dir:
+                    cleanup_work_dir(work_dir)
+                discard_pending_clip(temp_clip_path)
+                return
+        else:
+            video_url = clip_future.result()
         print(f"[CAPTURA] clip contabo ok evento={evento_id} url={video_url}")
 
         finalizar_evento(

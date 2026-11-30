@@ -58,6 +58,45 @@ def evento_work_dir(evento_id: int) -> Path:
     return dest
 
 
+def snapshot_yolo_disponivel(source: str | Path | None) -> bool:
+    """Indica se o JPEG da deteccao existe e pode ser copiado para o evento."""
+    if not source:
+        return False
+    src = Path(source)
+    try:
+        return src.is_file() and src.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def pending_clip_path(camera_id) -> Path:
+    """Arquivo temporario de clip antes do evento_id existir na API."""
+    pasta = Path(CAPTURE_DIR) / "pending"
+    pasta.mkdir(parents=True, exist_ok=True)
+    return pasta / f"cam{int(camera_id)}_{int(time.time() * 1000)}.mp4"
+
+
+def promote_clip_to_evento(temp_path: Path, final_path: Path) -> Path:
+    import shutil
+
+    final_path.parent.mkdir(parents=True, exist_ok=True)
+    if final_path.exists():
+        final_path.unlink()
+    shutil.move(str(temp_path), str(final_path))
+    return final_path
+
+
+def discard_pending_clip(path: str | Path | None) -> None:
+    if not path:
+        return
+    try:
+        arquivo = Path(path)
+        if arquivo.exists():
+            arquivo.unlink()
+    except OSError:
+        pass
+
+
 def cleanup_work_dir(work_dir: Path):
     import shutil
 
