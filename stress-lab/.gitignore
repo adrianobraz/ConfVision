@@ -1,0 +1,9 @@
+data/reference_camera.json
+videos/*.mp4
+videos/*.mkv
+.env
+*.log
+__pycache__/
+*.pyc
+results/
+*.pt

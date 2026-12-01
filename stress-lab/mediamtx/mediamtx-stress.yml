@@ -1,0 +1,17 @@
+logLevel: info
+logDestinations: [stdout]
+
+api: yes
+apiAddress: :9997
+
+rtspAddress: :8554
+rtmpAddress: :1935
+rtspTransports: [tcp]
+
+pathDefaults:
+  source: publisher
+  record: no
+
+paths:
+  all_others:
+    source: publisher

@@ -1,0 +1,1 @@
+# Pacote de controle do Stress Lab (emergência independente do worker).

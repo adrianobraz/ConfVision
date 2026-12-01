@@ -1,0 +1,28 @@
+{
+  "_comentario": "Substitua com saida de fetch_reference_camera.py. Nao usar IDs de producao no lab.",
+  "franqueado_ui": "2025050602383727046281876",
+  "cliente_ui_mencionado": "2025050602485569286470534",
+  "cliente_nome_ui": "MALETA DEMONSTRAÇÃO VETTI",
+  "camera_rotulo_ui": "Entrada Principal (camera #2 na lista — confirmar id no SQL)",
+  "stress_id_franqueado": "STRESS_FRANQ_VETTI",
+  "stress_id_cliente": "STRESS_CLIENT_VETTI",
+  "id_dispositivo": "STRESS_CENTRAL_MALETA",
+  "setor": "MURO AV MOGI MIRIM MONI",
+  "canal": "2",
+  "confianca_min": 0.5,
+  "cooldown_seg": 15,
+  "deteccao_humano": true,
+  "captura_analitico": true,
+  "evento_grava_foto": true,
+  "evento_grava_video": true,
+  "modo_deteccao": "dentro",
+  "somente_armado": false,
+  "poligono_json": {
+    "pontos": [
+      {"x": 5, "y": 5},
+      {"x": 95, "y": 5},
+      {"x": 95, "y": 95},
+      {"x": 5, "y": 95}
+    ]
+  }
+}

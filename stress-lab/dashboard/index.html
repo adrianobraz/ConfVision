@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>ConfVision Stress Lab</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1rem 2rem; background: #0f1419; color: #e7ecf3; max-width: 1200px; }
+    h1 { font-size: 1.25rem; margin-bottom: 0.25rem; }
+    .sub { color: #8b9bb4; font-size: 0.85rem; margin-bottom: 1rem; }
+    .status { font-size: 1.25rem; font-weight: 700; padding: 0.5rem 1rem; border-radius: 8px; display: inline-block; }
+    .NORMAL { background: #1a4d2e; }
+    .ALTA { background: #4d3a1a; }
+    .SATURANDO { background: #4d1a1a; }
+    .EMERGENCY { background: #6b1020; animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: 0.85; } }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 1rem 0; }
+    .toolbar input { padding: 0.4rem 0.6rem; border-radius: 6px; border: 1px solid #334; background: #1a2332; color: #e7ecf3; min-width: 220px; }
+    button { padding: 0.45rem 0.9rem; border-radius: 6px; border: none; cursor: pointer; font-weight: 600; }
+  #btnArm { background: #2e6b3a; color: #fff; }
+  #btnStop { background: #6b5a2e; color: #fff; }
+  #btnEmergency { background: #a32020; color: #fff; }
+  #btnClear { background: #3a4a60; color: #fff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .msg { font-size: 0.85rem; margin-left: 0.5rem; color: #f0ad4e; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 1rem; margin-top: 1rem; }
+    .card { background: #1a2332; padding: 1rem; border-radius: 8px; }
+    .warn { color: #f0ad4e; font-size: 0.9rem; margin-top: 0.5rem; }
+    pre { font-size: 0.72rem; overflow: auto; max-height: 220px; background: #121820; padding: 0.75rem; border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.8rem; margin-top: 0.5rem; }
+    th, td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid #2a3544; }
+    th { color: #8b9bb4; font-weight: 500; }
+  </style>
+</head>
+<body>
+  <h1>ConfVision Stress Lab</h1>
+  <p class="sub">Ambiente isolado — não publica eventos reais. Controles exigem token do painel.</p>
+  <div id="status" class="status NORMAL">—</div>
+  <span id="flags" class="warn"></span>
+  <div class="toolbar">
+    <label>Token painel <input type="password" id="panelToken" placeholder="STRESS_PANEL_TOKEN" autocomplete="off" /></label>
+    <button type="button" id="btnArm">Preparar teste</button>
+    <button type="button" id="btnStop">Parar carga</button>
+    <button type="button" id="btnEmergency">Parada de emergência</button>
+    <button type="button" id="btnClear">Limpar emergência</button>
+    <span class="msg" id="actionMsg"></span>
+  </div>
+  <p class="warn" id="mismatch"></p>
+  <div class="grid" id="grid"></div>
+  <h2>Última métrica (collector)</h2>
+  <pre id="metrics">—</pre>
+  <h2>Histórico de execuções</h2>
+  <table>
+    <thead>
+      <tr><th>ID</th><th>Início</th><th>Perfil</th><th>Status</th><th>Motivo aborto</th></tr>
+    </thead>
+    <tbody id="runsBody"><tr><td colspan="5">—</td></tr></tbody>
+  </table>
+  <script>
+    const labels = {
+      cameras_enabled: 'Câmeras habilitadas (controle)',
+      cadastradas_ativas: 'Câmeras ativas no DB',
+      eventos_redis: 'Fila eventos Redis',
+      total_teste: 'Eventos teste',
+      prontos: 'Eventos prontos',
+      pendentes_captura: 'Em captura',
+    };
+    const tokenKey = 'stress_panel_token';
+    const tokenEl = document.getElementById('panelToken');
+    tokenEl.value = sessionStorage.getItem(tokenKey) || '';
+    tokenEl.addEventListener('change', () => sessionStorage.setItem(tokenKey, tokenEl.value.trim()));
+
+    function statusClass(c) {
+      if (c.emergency) return 'EMERGENCY';
+      const s = c.status || '';
+      if (s.includes('INTERROMPIDO') || s.includes('LIMITE')) return 'SATURANDO';
+      if (s.includes('SATURANDO')) return 'SATURANDO';
+      if (s.includes('ALTA')) return 'ALTA';
+      return 'NORMAL';
+    }
+
+    async function apiPost(path, body) {
+      const token = tokenEl.value.trim();
+      const r = await fetch(path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Stress-Panel-Token': token,
+        },
+        body: body ? JSON.stringify(body) : '{}',
+      });
+      const text = await r.text();
+      let data;
+      try { data = JSON.parse(text); } catch { data = { raw: text }; }
+      if (!r.ok) throw new Error(data.detail || data.error || r.statusText);
+      return data;
+    }
+
+    function setMsg(t, isErr) {
+      const el = document.getElementById('actionMsg');
+      el.textContent = t || '';
+      el.style.color = isErr ? '#ff6b6b' : '#8fd49a';
+    }
+
+    async function refresh() {
+      const r = await fetch('/api/stress/status');
+      const d = await r.json();
+      const c = d.control || {};
+      const st = document.getElementById('status');
+      st.textContent = c.status || 'NORMAL';
+      st.className = 'status ' + statusClass(c);
+      document.getElementById('flags').textContent =
+        (c.emergency ? ' EMERGÊNCIA ATIVA ' : '') +
+        (c.load_armed ? ' | carga armada (' + (c.profile || '') + ')' : '');
+      const items = [
+        ['cameras_enabled', c.cameras_enabled],
+        ['cadastradas_ativas', d.cameras?.cadastradas_ativas],
+        ['eventos_redis', d.filas?.eventos_redis],
+        ['total_teste', d.eventos?.total_teste],
+        ['prontos', d.eventos?.prontos],
+        ['pendentes_captura', d.eventos?.pendentes_captura],
+      ];
+      document.getElementById('grid').innerHTML = items.map(([k,v]) =>
+        `<div class="card"><div>${labels[k]||k}</div><strong>${v ?? '—'}</strong></div>`
+      ).join('');
+      document.getElementById('metrics').textContent = JSON.stringify(d.ultima_metrica, null, 2);
+      document.getElementById('mismatch').textContent =
+        (d.cameras?.configuradas_vs_processadas_hint || '') +
+        ' — Compare com [SYNC] no log do worker se counts divergirem.';
+    }
+
+    async function refreshRuns() {
+      const r = await fetch('/api/stress/runs?limit=15');
+      const d = await r.json();
+      const rows = d.runs || [];
+      const body = document.getElementById('runsBody');
+      if (!rows.length) {
+        body.innerHTML = '<tr><td colspan="5">Nenhuma execução</td></tr>';
+        return;
+      }
+      body.innerHTML = rows.map(row => `
+        <tr>
+          <td>${row.id}</td>
+          <td>${row.started_at || '—'}</td>
+          <td>${row.profile || '—'}</td>
+          <td>${row.status || '—'}</td>
+          <td>${row.abort_reason || '—'}</td>
+        </tr>`).join('');
+    }
+
+    document.getElementById('btnArm').onclick = async () => {
+      try {
+        const out = await apiPost('/api/stress/control/arm', { profile: 'video', note: 'panel_arm' });
+        setMsg('Teste preparado: run #' + (out.run_id || '?'));
+        refresh(); refreshRuns();
+      } catch (e) { setMsg(e.message, true); }
+    };
+    document.getElementById('btnStop').onclick = async () => {
+      try {
+        await apiPost('/api/stress/control/stop');
+        setMsg('Carga parada.');
+        refresh();
+      } catch (e) { setMsg(e.message, true); }
+    };
+    document.getElementById('btnEmergency').onclick = async () => {
+      if (!confirm('Confirma parada de emergência? Desativa câmeras de teste e flags Redis.')) return;
+      try {
+        await apiPost('/api/stress/control/emergency', { reason: 'panel_emergency' });
+        setMsg('Emergência acionada.');
+        refresh(); refreshRuns();
+      } catch (e) { setMsg(e.message, true); }
+    };
+    document.getElementById('btnClear').onclick = async () => {
+      try {
+        await apiPost('/api/stress/control/clear-emergency');
+        setMsg('Flag de emergência limpa (revise câmeras antes de novo teste).');
+        refresh();
+      } catch (e) { setMsg(e.message, true); }
+    };
+
+    refresh();
+    refreshRuns();
+    setInterval(refresh, 5000);
+    setInterval(refreshRuns, 15000);
+  </script>
+</body>
+</html>
