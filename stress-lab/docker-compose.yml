@@ -63,7 +63,9 @@ services:
         condition: service_healthy
 
   stress-collector:
-    build: ./collector
+    build:
+      context: .
+      dockerfile: collector/Dockerfile
     environment:
       STRESS_DATABASE_URL: postgresql://stress:stress@stress-postgres:5432/stresslab
       STRESS_API_URL: http://stress-api:8080

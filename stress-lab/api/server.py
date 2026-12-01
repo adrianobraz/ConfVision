@@ -32,10 +32,47 @@ def _lab_root() -> str:
 app = FastAPI(title="ConfVision Stress Lab API", version="0.1.0")
 
 
+def _apply_migration_003() -> None:
+    try:
+        from scripts.apply_migration_003 import main as apply003
+
+        apply003()
+    except Exception as exc:
+        print(f"[stress-api] migration 003 ignorada: {exc}", flush=True)
+
+
 @app.on_event("startup")
 def _storage_startup():
     if lab_config.storage_backend() == "local":
         ensure_layout()
+    _apply_migration_003()
+
+
+def _active_run_id(cur) -> int | None:
+    cur.execute(
+        """
+SELECT id FROM stress_test_run
+WHERE ended_at IS NULL
+ORDER BY started_at DESC
+LIMIT 1"""
+    )
+    row = cur.fetchone()
+    return int(row[0]) if row else None
+
+
+def _parse_collected_at(body: dict) -> datetime:
+    raw = body.get("collected_at")
+    if not raw:
+        return datetime.now(timezone.utc)
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    text = str(raw).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return datetime.now(timezone.utc)
 
 
 def _auth(key: str | None) -> None:
@@ -368,13 +405,38 @@ FROM stress_test_run ORDER BY started_at DESC LIMIT %s
 @app.post("/api/stress/metrics")
 async def ingest_metrics(request: Request):
     body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="payload invalido")
+    collected_at = _parse_collected_at(body)
+    schema_version = int(body.get("schema_version") or 0)
+    kind = "collector" if schema_version >= 1 else "legacy"
+    blob = json.dumps(body)
+    sample_persisted = False
+    sample_error: str | None = None
     with _db() as conn, conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO stress_metrics (payload) VALUES (%s::jsonb)",
-            (json.dumps(body),),
-        )
+        cur.execute("INSERT INTO stress_metrics (payload) VALUES (%s::jsonb)", (blob,))
+        run_id = _active_run_id(cur)
+        try:
+            cur.execute(
+                """
+INSERT INTO stress_metric_sample (run_id, kind, ts, payload)
+VALUES (%s, %s, %s, %s::jsonb)""",
+                (run_id, kind, collected_at, blob),
+            )
+            sample_persisted = True
+        except Exception as exc:
+            sample_error = str(exc)[:300]
+            print(f"[stress-api] stress_metric_sample: {sample_error}", flush=True)
         conn.commit()
-    return {"ok": True}
+    out: dict[str, Any] = {
+        "ok": True,
+        "kind": kind,
+        "schema_version": schema_version,
+        "sample_persisted": sample_persisted,
+    }
+    if sample_error:
+        out["sample_warning"] = sample_error
+    return out
 
 
 @app.get("/")

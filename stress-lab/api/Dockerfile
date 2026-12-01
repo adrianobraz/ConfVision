@@ -9,6 +9,7 @@ COPY control ./control
 COPY dashboard ./dashboard
 COPY schema ./schema
 COPY scripts/apply_cv_stress_schema.py ./scripts/
+COPY scripts/apply_migration_003.py ./scripts/
 COPY scripts/storage_prune.py ./scripts/
 ENV PYTHONPATH=/app
 ENV STRESS_LAB_ROOT=/app

@@ -80,13 +80,17 @@ services:
     restart: unless-stopped
 
   stress-collector:
-    build: ./collector
+    build:
+      context: .
+      dockerfile: collector/Dockerfile
     logging: *default-logging
     profiles: ["metrics"]
     environment:
       <<: *stress-data-env
       STRESS_API_URL: http://stress-api:8080
       WORKER_CONTAINER: confvision-worker-stress
+      STRESS_CONTAINER_API: stress-api,confvision-stress-lab-stress-api,foxpro_confvision-stress-lab-stress-api
+      STRESS_CONTAINER_MTX: stress-mediamtx,confvision-stress-lab-stress-mediamtx,foxpro_confvision-stress-lab-stress-mediamtx
       COLLECT_INTERVAL_SEC: "5"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
