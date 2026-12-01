@@ -72,9 +72,11 @@ services:
     mem_limit: ${STRESS_API_MEM:-512m}
     cpus: ${STRESS_API_CPU:-0.5}
     networks:
-      - confvision-stress-internal
-      - foxpro_data
-      - easypanel
+      confvision-stress-internal: {}
+      foxpro_data: {}
+      easypanel:
+        aliases:
+          - foxpro_confvision-stress-lab_stress-api
     restart: unless-stopped
 
   stress-collector:
