@@ -6,15 +6,18 @@ Marque **sim/não** antes de qualquer teste com worker ou FFmpeg.
 
 - [ ] Projeto EasyPanel do Stress Lab é **diferente** do ConfVision produção.
 - [ ] `worker.stress.env` usa `XANO_BASE_URL=http://stress-api:8080` (não ConfCam produção).
-- [ ] `REDIS_URL` aponta **somente** para `stress-redis`.
-- [ ] `CONTABO_S3_ENDPOINT` aponta **somente** para `stress-minio`.
+- [ ] `STRESS_REDIS_URL` aponta para `foxpro_visionredis` (não instância de produção isolada por engano).
+- [ ] `EVENT_QUEUE_KEY=cv_stress:eventos` (não `confvision:eventos`).
+- [ ] `STRESS_DB_SCHEMA=cv_stress` e DDL aplicado só nesse schema.
+- [ ] `STRESS_STORAGE_BACKEND=local` e volume `stress_lab_storage` montado em `/data/stress-lab`.
+- [ ] `CONTABO_S3_*` vazios no worker de lab (upload via `worker_patch/storage.py`).
 - [ ] `TERMINAL_NOTIFY_ENABLED=false` e URLs de receptor vazias.
 - [ ] Nenhuma variável `DATABASE_URL` de produção no projeto.
 - [ ] IDs de câmera no lab são `900001+` (`STRESS_` em franqueado).
 
 ## Rede e exposição
 
-- [ ] Postgres/Redis/MinIO **sem** porta pública no host.
+- [ ] Postgres/Redis **sem** porta pública no host; arquivos de teste só em `/data/stress-lab`.
 - [ ] Painel atrás de HTTPS + auth no proxy.
 - [ ] `STRESS_PANEL_TOKEN` definido (rotas de controle bloqueadas sem token).
 - [ ] `STRESS_API_KEY` diferente de chaves de produção.

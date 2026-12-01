@@ -6,20 +6,15 @@ import json
 import os
 from datetime import datetime, timezone
 
-import psycopg
-import redis
-
-DATABASE_URL = os.getenv(
-    "STRESS_DATABASE_URL",
-    "postgresql://stress:stress@stress-postgres:5432/stresslab",
-)
-REDIS_URL = os.getenv("STRESS_REDIS_URL", "redis://stress-redis:6379/0")
-EMERGENCY_KEY = "stress:emergency"
-LOAD_ARMED_KEY = "stress:load_armed"
+import lab_config
 
 
-def _redis() -> redis.Redis:
-    return redis.from_url(REDIS_URL, decode_responses=True)
+def _redis():
+    return lab_config.redis_client()
+
+
+EMERGENCY_KEY = lab_config.redis_key("emergency")
+LOAD_ARMED_KEY = lab_config.redis_key("load_armed")
 
 
 def emergency_stop(reason: str = "emergency_panel") -> dict:
@@ -27,7 +22,7 @@ def emergency_stop(reason: str = "emergency_panel") -> dict:
     r = _redis()
     r.set(EMERGENCY_KEY, "1")
     r.delete(LOAD_ARMED_KEY)
-    with psycopg.connect(DATABASE_URL) as conn, conn.cursor() as cur:
+    with lab_config.connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
 UPDATE vis_camera SET ativo = FALSE, analitico_pausado = TRUE
@@ -60,7 +55,7 @@ VALUES ('emergency', 0, 'interrompido', NOW(), %s)
 def stop_load(reason: str = "stop_load_panel") -> dict:
     r = _redis()
     r.delete(LOAD_ARMED_KEY)
-    with psycopg.connect(DATABASE_URL) as conn, conn.cursor() as cur:
+    with lab_config.connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
 UPDATE vis_camera SET ativo = FALSE
@@ -88,7 +83,7 @@ def arm_test(profile: str = "video", note: str = "") -> dict:
     if r.get(EMERGENCY_KEY) == "1":
         return {"ok": False, "error": "emergency_ativo"}
     r.set(LOAD_ARMED_KEY, profile)
-    with psycopg.connect(DATABASE_URL) as conn, conn.cursor() as cur:
+    with lab_config.connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
 UPDATE stress_lab_control SET
@@ -118,7 +113,7 @@ RETURNING id
 def clear_emergency() -> dict:
     r = _redis()
     r.delete(EMERGENCY_KEY)
-    with psycopg.connect(DATABASE_URL) as conn, conn.cursor() as cur:
+    with lab_config.connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
 UPDATE stress_lab_control SET emergency = FALSE, status = 'NORMAL', updated_at = NOW()

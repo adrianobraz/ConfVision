@@ -8,20 +8,18 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-import psycopg
 import redis
 from fastapi import FastAPI, Header, HTTPException, Request
+
+import lab_config
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from storage.local_backend import ensure_layout, resolve_serve_path
+
 API_KEY = os.getenv("STRESS_API_KEY", "stress-lab-key")
 PANEL_TOKEN = os.getenv("STRESS_PANEL_TOKEN", "").strip()
-DATABASE_URL = os.getenv(
-    "STRESS_DATABASE_URL",
-    "postgresql://stress:stress@stress-postgres:5432/stresslab",
-)
-REDIS_URL = os.getenv("STRESS_REDIS_URL", "redis://stress-redis:6379/0")
-EVENT_QUEUE_KEY = os.getenv("EVENT_QUEUE_KEY", "confvision:eventos")
+EVENT_QUEUE_KEY = lab_config.event_queue_key()
 
 
 def _lab_root() -> str:
@@ -32,6 +30,12 @@ def _lab_root() -> str:
 
 
 app = FastAPI(title="ConfVision Stress Lab API", version="0.1.0")
+
+
+@app.on_event("startup")
+def _storage_startup():
+    if lab_config.storage_backend() == "local":
+        ensure_layout()
 
 
 def _auth(key: str | None) -> None:
@@ -50,16 +54,32 @@ def _panel_auth(token: str | None) -> None:
 
 
 def _db():
-    return psycopg.connect(DATABASE_URL)
+    return lab_config.connect()
 
 
 def _redis() -> redis.Redis:
-    return redis.from_url(REDIS_URL, decode_responses=True)
+    return lab_config.redis_client()
 
 
 @app.get("/health")
 def health():
     return {"ok": True, "ts": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/storage/{category}/{subpath:path}")
+def storage_get(category: str, subpath: str):
+    try:
+        path = resolve_serve_path(category, subpath)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="arquivo nao encontrado") from exc
+    media = "application/octet-stream"
+    if subpath.lower().endswith(".jpg") or subpath.lower().endswith(".jpeg"):
+        media = "image/jpeg"
+    elif subpath.lower().endswith(".mp4"):
+        media = "video/mp4"
+    return FileResponse(path, media_type=media)
 
 
 @app.get("/vis_camera_sync_ativas")

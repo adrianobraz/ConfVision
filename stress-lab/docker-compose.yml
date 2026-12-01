@@ -29,31 +29,6 @@ services:
       interval: 5s
       retries: 5
 
-  stress-minio:
-    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: stressminio
-      MINIO_ROOT_PASSWORD: stressminio123
-    ports:
-      - "59000:9000"
-      - "59001:9001"
-    volumes:
-      - stress_minio:/data
-
-  stress-minio-init:
-    image: minio/mc:RELEASE.2024-11-17T19-35-20Z
-    depends_on:
-      - stress-minio
-    entrypoint: >
-      /bin/sh -c "
-      sleep 3;
-      mc alias set local http://stress-minio:9000 stressminio stressminio123;
-      mc mb -p local/confvision-stress || true;
-      mc anonymous set download local/confvision-stress || true;
-      exit 0;
-      "
-
   stress-mediamtx:
     image: bluenviron/mediamtx:latest-ffmpeg
     ports:
@@ -74,7 +49,13 @@ services:
       STRESS_REDIS_URL: redis://stress-redis:6379/0
       STRESS_API_KEY: stress-lab-key
       STRESS_PANEL_TOKEN: ${STRESS_PANEL_TOKEN:-}
-      EVENT_QUEUE_KEY: confvision:eventos
+      EVENT_QUEUE_KEY: cv_stress:eventos
+      STRESS_STORAGE_BACKEND: local
+      STRESS_STORAGE_PATH: /data/stress-lab
+      STRESS_STORAGE_PUBLIC_BASE_URL: http://stress-api:8080
+      STRESS_STORAGE_MAX_BYTES: "10737418240"
+    volumes:
+      - stress_lab_storage:/data/stress-lab
     depends_on:
       stress-postgres:
         condition: service_healthy
@@ -87,7 +68,7 @@ services:
       STRESS_DATABASE_URL: postgresql://stress:stress@stress-postgres:5432/stresslab
       STRESS_API_URL: http://stress-api:8080
       STRESS_REDIS_URL: redis://stress-redis:6379/0
-      EVENT_QUEUE_KEY: confvision:eventos
+      EVENT_QUEUE_KEY: cv_stress:eventos
       WORKER_CONTAINER: confvision-worker-stress
       COLLECT_INTERVAL_SEC: "5"
     volumes:
@@ -103,9 +84,17 @@ services:
       dockerfile: Dockerfile
     container_name: confvision-worker-stress
     env_file: env/worker.stress.env
+    environment:
+      STRESS_LAB_ROOT: /stress-lab
+      STRESS_STORAGE_BACKEND: local
+      STRESS_STORAGE_PATH: /data/stress-lab
+      STRESS_STORAGE_PUBLIC_BASE_URL: http://stress-api:8080
     volumes:
+      - stress_lab_storage:/data/stress-lab
       - stress_capture:/tmp/confvision
       - ../yolov8n.pt:/app/yolov8n.pt:ro
+      - .:/stress-lab:ro
+      - ./worker_patch/storage.py:/app/storage.py:ro
     depends_on:
       stress-api:
         condition: service_started
@@ -113,12 +102,10 @@ services:
         condition: service_healthy
       stress-mediamtx:
         condition: service_started
-      stress-minio:
-        condition: service_started
     profiles: ["worker"]
     # Carga: subir manualmente após publishers e generate_cameras
 
 volumes:
   stress_pg:
-  stress_minio:
+  stress_lab_storage:
   stress_capture:

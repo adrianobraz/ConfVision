@@ -1,4 +1,7 @@
--- Schema mínimo ConfVision Stress Lab (isolado)
+-- DDL do Stress Lab — executar somente no schema cv_stress (apply_cv_stress_schema.py).
+-- Não aplicar em public nem em schemas de produção (search_path somente cv_stress).
+
+SET search_path TO cv_stress;
 
 CREATE TABLE IF NOT EXISTS vis_mediamtx_node (
     id SERIAL PRIMARY KEY,

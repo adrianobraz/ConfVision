@@ -11,9 +11,10 @@ import sys
 import time
 from pathlib import Path
 
-import psycopg
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import lab_config  # noqa: E402
 PIDS: list[subprocess.Popen] = []
 
 
@@ -62,7 +63,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, lambda *_: (stop_publishers(), sys.exit(0)))
     signal.signal(signal.SIGTERM, lambda *_: (stop_publishers(), sys.exit(0)))
 
-    with psycopg.connect(args.database_url) as conn, conn.cursor() as cur:
+    with lab_config.connect(args.database_url or None) as conn, conn.cursor() as cur:
         for seq in range(1, args.count + 1):
             path = f"stress/cam{seq:04d}"
             url = f"{args.mediamtx_rtsp.rstrip('/')}/{path}"

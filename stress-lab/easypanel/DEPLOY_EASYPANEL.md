@@ -9,7 +9,9 @@ Projeto **separado** do ConfVision de produção. Usa `docker-compose.easypanel.
 | Modelo | Um **projeto Compose** dedicado (`confvision-stress-lab`) |
 | Rede | `confvision-stress-internal` — serviços falam só entre si |
 | Exposição pública | Somente `stress-api:8080` via domínio do EasyPanel |
-| Postgres / Redis / MinIO / MediaMTX | `expose` interno — **sem** porta publicada no host |
+| Postgres / Redis | Serviços **existentes** (`foxpro_visionpsql`, `foxpro_visionredis`) — ver [EXTERNAL_DATASTORE.md](./EXTERNAL_DATASTORE.md) |
+| Armazenamento | Volume `confvision-stress-lab-storage` → `/data/stress-lab` (ver [STORAGE_LOCAL.md](./STORAGE_LOCAL.md)) |
+| MediaMTX | `expose` interno — **sem** porta publicada no host |
 | Worker produção | **Outro** projeto EasyPanel — não alterar |
 
 ## Pré-requisitos na VPS
@@ -27,8 +29,10 @@ Copiar de [`env/stack.env.example`](./env/stack.env.example) para o painel de En
 
 | Variável | Uso |
 |----------|-----|
-| `STRESS_PG_PASSWORD` | Postgres do lab |
-| `STRESS_MINIO_USER` / `STRESS_MINIO_PASSWORD` | MinIO do lab |
+| `STRESS_DATABASE_URL` | Postgres FoxPro (`psql_visionfox`, schema `cv_stress`) |
+| `STRESS_REDIS_URL` | Redis FoxPro (prefixo `cv_stress:`) |
+| `STRESS_DB_SCHEMA` / `STRESS_REDIS_PREFIX` | Isolamento (defaults documentados) |
+| `STRESS_STORAGE_*` | Armazenamento local (sem MinIO) |
 | `STRESS_API_KEY` | Header `X-Vis-Worker-Key` para o worker de teste |
 | `STRESS_PANEL_TOKEN` | Painel + rotas `/api/stress/control/*` |
 | `STRESS_YOLO_WEIGHTS` | Caminho no host do `yolov8n.pt` |
@@ -43,16 +47,15 @@ Copiar de [`env/stack.env.example`](./env/stack.env.example) para o painel de En
 5. **Serviço publicado**:
    - App/domínio apontando para container **`stress-api`**, porta **8080**.
    - Ativar **autenticação** do proxy (Basic Auth ou middleware) **além** de `STRESS_PANEL_TOKEN` nos botões.
-6. **Volumes**: o EasyPanel persiste volumes nomeados (`confvision-stress-pg`, `confvision-stress-minio`, `confvision-stress-capture`).
+6. **Volumes**: `confvision-stress-lab-storage` (mídia de teste), `confvision-stress-capture` (temporário do worker).
 7. **Primeiro deploy** (esta etapa): subir **sem** profiles `worker`, `load`, `metrics` (só infra + API).
 
 ### Ordem de subida (sem carga)
 
 ```bash
 # No host (SSH), após deploy EasyPanel da base:
-docker compose -f docker-compose.easypanel.yml up -d \
-  stress-postgres stress-redis stress-minio stress-minio-init \
-  stress-mediamtx stress-api
+docker compose -f docker-compose.easypanel.yml --profile init run --rm stress-schema-init
+docker compose -f docker-compose.easypanel.yml up -d stress-mediamtx stress-api
 ```
 
 Profiles opcionais (somente após checklist de segurança):
@@ -71,9 +74,6 @@ Ajustáveis por env no compose:
 
 | Serviço | Env memória | Env CPU |
 |---------|-------------|---------|
-| Postgres | `STRESS_PG_MEM` | `STRESS_PG_CPU` |
-| Redis | `STRESS_REDIS_MEM` | `STRESS_REDIS_CPU` |
-| MinIO | `STRESS_MINIO_MEM` | `STRESS_MINIO_CPU` |
 | MediaMTX | `STRESS_MTX_MEM` | `STRESS_MTX_CPU` |
 | API | `STRESS_API_MEM` | `STRESS_API_CPU` |
 | Worker stress | `STRESS_WORKER_MEM` | `STRESS_WORKER_CPU` |
@@ -84,8 +84,8 @@ Worker `restart: "no"` — não religa sozinho após falha (controle manual).
 ## Comunicação entre containers
 
 ```text
-stress-api ──► stress-postgres / stress-redis
-confvision-worker-stress ──► stress-api, redis, mediamtx, minio (env worker.stress.env)
+stress-api ──► foxpro_visionpsql (schema cv_stress) / foxpro_visionredis (prefixo cv_stress:)
+confvision-worker-stress ──► stress-api, redis FoxPro, mediamtx, volume /data/stress-lab
 stress-collector ──► API + docker.sock (stats do worker)
 FFmpeg (lab-tools) ──► rtsp://stress-mediamtx:8554/stress/camNNNN
 ```

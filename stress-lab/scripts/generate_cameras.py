@@ -9,9 +9,10 @@ import os
 import sys
 from pathlib import Path
 
-import psycopg
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import lab_config  # noqa: E402
 REF_PATH = ROOT / "data" / "reference_camera.json"
 TEMPLATE = ROOT / "data" / "reference_camera.template.json"
 BASE_ID = 900_000
@@ -46,7 +47,7 @@ def main() -> int:
     id_franq = ref.get("stress_id_franqueado") or "STRESS_FRANQ"
     id_cliente = ref.get("stress_id_cliente") or "STRESS_CLIENT"
 
-    with psycopg.connect(args.database_url) as conn, conn.cursor() as cur:
+    with lab_config.connect(args.database_url) as conn, conn.cursor() as cur:
         for seq in range(1, args.count + 1):
             cam_id = BASE_ID + seq
             path = f"stress/cam{seq:04d}"

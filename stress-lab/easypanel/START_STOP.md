@@ -3,7 +3,7 @@
 ## 1. Preparação (uma vez)
 
 1. Criar projeto EasyPanel com compose `docker-compose.easypanel.yml`.
-2. Definir `STRESS_PANEL_TOKEN`, senhas Postgres/MinIO, `STRESS_API_KEY`.
+2. Definir `STRESS_PANEL_TOKEN`, URLs Postgres/Redis, `STRESS_STORAGE_*`, `STRESS_API_KEY`.
 3. Garantir `STRESS_YOLO_WEIGHTS` no host (arquivo `.pt` legível pelo Docker).
 4. Domínio do painel com proxy autenticado.
 
@@ -56,7 +56,7 @@ docker compose -f docker-compose.easypanel.yml --profile worker --profile metric
 docker compose -f docker-compose.easypanel.yml down
 ```
 
-Volumes `confvision-stress-*` permanecem (dados e métricas históricas). Para limpar métricas sem apagar código, use SQL em `stress-postgres` — **não** execute `docker volume rm` sem backup.
+Volumes `confvision-stress-minio` / `capture` permanecem. Métricas e dados de teste ficam no schema **`cv_stress`** do Postgres FoxPro — não usar `TRUNCATE`/`DROP` fora desse schema.
 
 ## 7. Rollback
 

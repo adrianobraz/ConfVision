@@ -6,10 +6,8 @@ Referência: `docker-compose.yml` (dev local) e `docker-compose.easypanel.yml` (
 
 | Serviço | Imagem / build | Persistência | Portas dev | EasyPanel |
 |---------|----------------|--------------|------------|-----------|
-| `stress-postgres` | postgres:16-alpine | volume `stress_pg` | 55432 | só rede interna |
-| `stress-redis` | redis:7-alpine | efêmera (sem AOF) | 56379 | interna |
-| `stress-minio` | minio | volume `stress_minio` | 59000/59001 | interna |
-| `stress-minio-init` | mc | — | — | one-shot |
+| Postgres / Redis | **Externos** EasyPanel | — | — | `foxpro_visionpsql` / `foxpro_visionredis`, schema `cv_stress` |
+| `stress_lab_storage` (volume) | — | `confvision-stress-lab-storage` | — | API + worker |
 | `stress-mediamtx` | mediamtx+ffmpeg | config ro | 58554/99997 | interna |
 | `stress-api` | build `api/Dockerfile` | dashboard embutido | 58080 | domínio → 8080 |
 | `stress-collector` | build collector | docker.sock ro | — | profile metrics |

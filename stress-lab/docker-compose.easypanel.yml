@@ -1,6 +1,5 @@
-# ConfVision Stress Lab — compose para projeto dedicado no EasyPanel (VPS).
-# NÃO usar no mesmo stack do worker de produção.
-# Portas admin (Postgres, Redis, MinIO console) ficam só na rede interna.
+# ConfVision Stress Lab — EasyPanel (Postgres/Redis compartilhados, schema cv_stress).
+# Hosts padrão: foxpro_visionpsql / foxpro_visionredis (rede interna EasyPanel).
 
 name: confvision-stress-lab
 
@@ -10,86 +9,36 @@ x-logging: &default-logging
     max-size: "20m"
     max-file: "5"
 
+x-stress-data-env: &stress-data-env
+  STRESS_DATABASE_URL: ${STRESS_DATABASE_URL:?defina STRESS_DATABASE_URL}
+  STRESS_DB_SCHEMA: ${STRESS_DB_SCHEMA:-cv_stress}
+  STRESS_REDIS_URL: ${STRESS_REDIS_URL:?defina STRESS_REDIS_URL}
+  STRESS_REDIS_PREFIX: ${STRESS_REDIS_PREFIX:-cv_stress:}
+  EVENT_QUEUE_KEY: ${EVENT_QUEUE_KEY:-cv_stress:eventos}
+
+x-stress-storage-env: &stress-storage-env
+  STRESS_STORAGE_BACKEND: ${STRESS_STORAGE_BACKEND:-local}
+  STRESS_STORAGE_PATH: ${STRESS_STORAGE_PATH:-/data/stress-lab}
+  STRESS_STORAGE_PUBLIC_BASE_URL: ${STRESS_STORAGE_PUBLIC_BASE_URL:-http://stress-api:8080}
+  STRESS_STORAGE_MAX_BYTES: ${STRESS_STORAGE_MAX_BYTES:-10737418240}
+
+# Serviços que falam com Postgres/Redis FoxPro usam as duas redes (lab + FoxPro).
+x-foxpro-networks: &foxpro-networks
+  - confvision-stress-internal
+  - foxpro_data
+
 services:
-  stress-postgres:
-    image: postgres:16-alpine
+  stress-schema-init:
+    profiles: ["init"]
+    build:
+      context: .
+      dockerfile: api/Dockerfile
     logging: *default-logging
+    entrypoint: ["python", "scripts/apply_cv_stress_schema.py"]
     environment:
-      POSTGRES_USER: ${STRESS_PG_USER:-stress}
-      POSTGRES_PASSWORD: ${STRESS_PG_PASSWORD:?defina STRESS_PG_PASSWORD}
-      POSTGRES_DB: ${STRESS_PG_DB:-stresslab}
-    expose:
-      - "5432"
-    volumes:
-      - stress_pg:/var/lib/postgresql/data
-      - ./schema:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${STRESS_PG_USER:-stress} -d ${STRESS_PG_DB:-stresslab}",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-    mem_limit: ${STRESS_PG_MEM:-1024m}
-    cpus: ${STRESS_PG_CPU:-1.0}
-    networks:
-      - confvision-stress-internal
-    restart: unless-stopped
-
-  stress-redis:
-    image: redis:7-alpine
-    logging: *default-logging
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
-    expose:
-      - "6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      retries: 5
-    mem_limit: ${STRESS_REDIS_MEM:-512m}
-    cpus: ${STRESS_REDIS_CPU:-0.5}
-    networks:
-      - confvision-stress-internal
-    restart: unless-stopped
-
-  stress-minio:
-    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
-    logging: *default-logging
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${STRESS_MINIO_USER:?defina STRESS_MINIO_USER}
-      MINIO_ROOT_PASSWORD: ${STRESS_MINIO_PASSWORD:?defina STRESS_MINIO_PASSWORD}
-    expose:
-      - "9000"
-      - "9001"
-    volumes:
-      - stress_minio:/data
-    mem_limit: ${STRESS_MINIO_MEM:-1024m}
-    cpus: ${STRESS_MINIO_CPU:-1.0}
-    networks:
-      - confvision-stress-internal
-    restart: unless-stopped
-
-  stress-minio-init:
-    image: minio/mc:RELEASE.2024-11-17T19-35-20Z
-    logging: *default-logging
-    depends_on:
-      - stress-minio
-    entrypoint: >
-      /bin/sh -c "
-      sleep 5;
-      mc alias set local http://stress-minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD};
-      mc mb -p local/confvision-stress || true;
-      mc anonymous set download local/confvision-stress || true;
-      exit 0;
-      "
-    environment:
-      MINIO_ROOT_USER: ${STRESS_MINIO_USER:?defina STRESS_MINIO_USER}
-      MINIO_ROOT_PASSWORD: ${STRESS_MINIO_PASSWORD:?defina STRESS_MINIO_PASSWORD}
-    networks:
-      - confvision-stress-internal
+      <<: *stress-data-env
+    networks: *foxpro-networks
+    restart: "no"
 
   stress-mediamtx:
     image: bluenviron/mediamtx:latest-ffmpeg
@@ -112,23 +61,17 @@ services:
       dockerfile: api/Dockerfile
     logging: *default-logging
     environment:
+      <<: [*stress-data-env, *stress-storage-env]
       STRESS_LAB_ROOT: /app
-      STRESS_DATABASE_URL: postgresql://${STRESS_PG_USER:-stress}:${STRESS_PG_PASSWORD}@stress-postgres:5432/${STRESS_PG_DB:-stresslab}
-      STRESS_REDIS_URL: redis://stress-redis:6379/0
       STRESS_API_KEY: ${STRESS_API_KEY:?defina STRESS_API_KEY}
       STRESS_PANEL_TOKEN: ${STRESS_PANEL_TOKEN:?defina STRESS_PANEL_TOKEN}
-      EVENT_QUEUE_KEY: confvision:eventos
-    depends_on:
-      stress-postgres:
-        condition: service_healthy
-      stress-redis:
-        condition: service_healthy
+    volumes:
+      - stress_lab_storage:/data/stress-lab
     expose:
       - "8080"
     mem_limit: ${STRESS_API_MEM:-512m}
     cpus: ${STRESS_API_CPU:-0.5}
-    networks:
-      - confvision-stress-internal
+    networks: *foxpro-networks
     restart: unless-stopped
 
   stress-collector:
@@ -136,10 +79,8 @@ services:
     logging: *default-logging
     profiles: ["metrics"]
     environment:
-      STRESS_DATABASE_URL: postgresql://${STRESS_PG_USER:-stress}:${STRESS_PG_PASSWORD}@stress-postgres:5432/${STRESS_PG_DB:-stresslab}
+      <<: *stress-data-env
       STRESS_API_URL: http://stress-api:8080
-      STRESS_REDIS_URL: redis://stress-redis:6379/0
-      EVENT_QUEUE_KEY: confvision:eventos
       WORKER_CONTAINER: confvision-worker-stress
       COLLECT_INTERVAL_SEC: "5"
     volumes:
@@ -148,8 +89,7 @@ services:
       - stress-api
     mem_limit: ${STRESS_COLLECTOR_MEM:-256m}
     cpus: ${STRESS_COLLECTOR_CPU:-0.25}
-    networks:
-      - confvision-stress-internal
+    networks: *foxpro-networks
     restart: unless-stopped
 
   confvision-worker-stress:
@@ -162,25 +102,28 @@ services:
     env_file:
       - ${STRESS_WORKER_ENV_FILE:-./env/worker.stress.env}
     environment:
-      CONTABO_S3_ACCESS_KEY: ${STRESS_MINIO_USER}
-      CONTABO_S3_SECRET_KEY: ${STRESS_MINIO_PASSWORD}
-      CONTABO_S3_ENDPOINT: http://stress-minio:9000
+      <<: [*stress-data-env, *stress-storage-env]
+      STRESS_LAB_ROOT: /stress-lab
+      REDIS_URL: ${STRESS_REDIS_URL}
+      EVENT_QUEUE_KEY: ${EVENT_QUEUE_KEY:-cv_stress:eventos}
+      SCHEDULER_BACKEND: memory
+      CONFIG_CACHE_BACKEND: memory
+      CONTABO_S3_ACCESS_KEY: ""
+      CONTABO_S3_SECRET_KEY: ""
     volumes:
+      - stress_lab_storage:/data/stress-lab
       - stress_capture:/tmp/confvision
       - ${STRESS_YOLO_WEIGHTS:-../yolov8n.pt}:/app/yolov8n.pt:ro
+      - .:/stress-lab:ro
+      - ./worker_patch/storage.py:/app/storage.py:ro
     depends_on:
       stress-api:
         condition: service_started
-      stress-redis:
-        condition: service_healthy
       stress-mediamtx:
-        condition: service_started
-      stress-minio:
         condition: service_started
     mem_limit: ${STRESS_WORKER_MEM:-8192m}
     cpus: ${STRESS_WORKER_CPU:-4.0}
-    networks:
-      - confvision-stress-internal
+    networks: *foxpro-networks
     restart: "no"
 
   stress-emergency-cli:
@@ -198,15 +141,8 @@ services:
         "easypanel_emergency_one_shot",
       ]
     environment:
-      STRESS_DATABASE_URL: postgresql://${STRESS_PG_USER:-stress}:${STRESS_PG_PASSWORD}@stress-postgres:5432/${STRESS_PG_DB:-stresslab}
-      STRESS_REDIS_URL: redis://stress-redis:6379/0
-    depends_on:
-      stress-postgres:
-        condition: service_healthy
-      stress-redis:
-        condition: service_healthy
-    networks:
-      - confvision-stress-internal
+      <<: *stress-data-env
+    networks: *foxpro-networks
 
   stress-prod-watch:
     profiles: ["prod-watch"]
@@ -234,9 +170,8 @@ services:
       dockerfile: scripts/Dockerfile.lab-tools
     logging: *default-logging
     environment:
-      STRESS_DATABASE_URL: postgresql://${STRESS_PG_USER:-stress}:${STRESS_PG_PASSWORD}@stress-postgres:5432/${STRESS_PG_DB:-stresslab}
+      <<: *stress-data-env
       STRESS_API_URL: http://stress-api:8080
-      STRESS_REDIS_URL: redis://stress-redis:6379/0
       STRESS_MTX_RTSP: rtsp://stress-mediamtx:8554
     volumes:
       - ./videos:/videos:ro
@@ -245,20 +180,20 @@ services:
       - stress-api
     mem_limit: ${STRESS_TOOLS_MEM:-1024m}
     cpus: ${STRESS_TOOLS_CPU:-1.0}
-    networks:
-      - confvision-stress-internal
+    networks: *foxpro-networks
     restart: "no"
 
 networks:
   confvision-stress-internal:
     name: confvision-stress-internal
     driver: bridge
+  foxpro_data:
+    external: true
+    name: ${STRESS_FOXPRO_DOCKER_NETWORK:?defina STRESS_FOXPRO_DOCKER_NETWORK}
 
 volumes:
-  stress_pg:
-    name: confvision-stress-pg
-  stress_minio:
-    name: confvision-stress-minio
+  stress_lab_storage:
+    name: confvision-stress-lab-storage
   stress_capture:
     name: confvision-stress-capture
   stress_prod_watch:

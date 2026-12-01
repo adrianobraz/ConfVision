@@ -21,16 +21,15 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
-import psycopg
 import requests
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import lab_config  # noqa: E402
 REPO_ROOT = ROOT.parent
 LEVELS = [12, 25, 50, 100, 150, 200, 300, 400, 500, 600]
 
-DATABASE_URL = os.getenv(
-    "STRESS_DATABASE_URL", "postgresql://stress:stress@localhost:55432/stresslab"
-)
 API_URL = os.getenv("STRESS_API_URL", "http://localhost:58080")
 WORKER_CONTAINER = os.getenv("WORKER_CONTAINER", "confvision-worker-stress")
 METRICS_RE = re.compile(
@@ -103,7 +102,7 @@ def kill_publishers():
 def start_publishers(count: int, video: Path) -> None:
     kill_publishers()
     env = os.environ.copy()
-    env["STRESS_DATABASE_URL"] = DATABASE_URL
+    env["STRESS_DATABASE_URL"] = lab_config.database_url() or os.environ.get("STRESS_DATABASE_URL", "")
     run(
         [
             sys.executable,
@@ -120,7 +119,7 @@ def start_publishers(count: int, video: Path) -> None:
 def publishers_background(count: int, video: Path) -> subprocess.Popen:
     kill_publishers()
     env = os.environ.copy()
-    env["STRESS_DATABASE_URL"] = DATABASE_URL
+    env["STRESS_DATABASE_URL"] = lab_config.database_url() or os.environ.get("STRESS_DATABASE_URL", "")
     return subprocess.Popen(
         [
             sys.executable,
@@ -234,7 +233,7 @@ def fetch_api_status() -> dict:
 
 def fetch_latest_metric_payload() -> dict | None:
     try:
-        with psycopg.connect(DATABASE_URL) as conn, conn.cursor() as cur:
+        with lab_config.connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT payload FROM stress_metrics ORDER BY collected_at DESC LIMIT 1"
             )

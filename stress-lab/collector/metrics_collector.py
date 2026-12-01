@@ -11,17 +11,13 @@ import subprocess
 import time
 from datetime import datetime, timezone
 
-import psycopg
-import redis
 import requests
 
+import lab_config
+
 INTERVAL = float(os.getenv("COLLECT_INTERVAL_SEC", "5"))
-DATABASE_URL = os.getenv(
-    "STRESS_DATABASE_URL", "postgresql://stress:stress@stress-postgres:5432/stresslab"
-)
 API_URL = os.getenv("STRESS_API_URL", "http://stress-api:8080")
-REDIS_URL = os.getenv("STRESS_REDIS_URL", "redis://stress-redis:6379/0")
-EVENT_QUEUE_KEY = os.getenv("EVENT_QUEUE_KEY", "confvision:eventos")
+EVENT_QUEUE_KEY = lab_config.event_queue_key()
 WORKER_CONTAINER = os.getenv("WORKER_CONTAINER", "confvision-worker-stress")
 
 METRICS_LINE = re.compile(r"\[METRICS\]")
@@ -74,7 +70,7 @@ def tail_worker_metrics(container: str, lines: int = 80) -> list[str]:
 
 
 def event_counts() -> dict:
-    with psycopg.connect(DATABASE_URL) as conn, conn.cursor() as cur:
+    with lab_config.connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
 SELECT status, COUNT(*) FROM vis_evento WHERE teste GROUP BY status"""
@@ -86,7 +82,7 @@ SELECT status, COUNT(*) FROM vis_evento WHERE teste GROUP BY status"""
 
 
 def main() -> None:
-    rds = redis.from_url(REDIS_URL, decode_responses=True)
+    rds = lab_config.redis_client()
     while True:
         payload = {
             "collected_at": datetime.now(timezone.utc).isoformat(),

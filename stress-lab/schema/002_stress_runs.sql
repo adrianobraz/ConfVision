@@ -1,4 +1,6 @@
--- Histórico de execuções do painel / orquestrador
+-- Histórico de execuções do painel / orquestrador (schema cv_stress).
+
+SET search_path TO cv_stress;
 
 CREATE TABLE IF NOT EXISTS stress_test_run (
     id SERIAL PRIMARY KEY,

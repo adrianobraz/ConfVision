@@ -10,9 +10,13 @@ import sys
 import time
 from datetime import datetime, timezone
 
-import psycopg
-import redis
+from pathlib import Path
+
 import requests
+
+_LAB_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_LAB_ROOT))
+import lab_config  # noqa: E402
 
 PROFILES = ("video", "motion_moderate", "worst_case", "event_storm", "stability")
 
@@ -114,7 +118,7 @@ def main() -> int:
         print("Execute cada etapa manualmente: generate_cameras + publish_streams + apply")
         return 0
 
-    with psycopg.connect(args.database_url) as conn:
+    with lab_config.connect(args.database_url or None) as conn:
         if args.cmd == "apply":
             enable_cameras(conn, args.total, args.active)
             set_status(conn, "ALTA CARGA", args.profile, f"active={args.active}/{args.total}")
