@@ -71,7 +71,10 @@ services:
       - "8080"
     mem_limit: ${STRESS_API_MEM:-512m}
     cpus: ${STRESS_API_CPU:-0.5}
-    networks: *foxpro-networks
+    networks:
+      - confvision-stress-internal
+      - foxpro_data
+      - easypanel
     restart: unless-stopped
 
   stress-collector:
@@ -190,6 +193,9 @@ networks:
   foxpro_data:
     external: true
     name: ${STRESS_FOXPRO_DOCKER_NETWORK:?defina STRESS_FOXPRO_DOCKER_NETWORK}
+  easypanel:
+    external: true
+    name: easypanel
 
 volumes:
   stress_lab_storage:
