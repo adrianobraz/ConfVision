@@ -3,7 +3,6 @@ package visdata
 import (
 	"context"
 	"database/sql"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -116,15 +115,3 @@ func nullFloatPtr(v *float64) sql.NullFloat64 {
 	return sql.NullFloat64{Float64: *v, Valid: true}
 }
 
-func buildConfigVersion(cameras, areas []map[string]any) string {
-	b := strings.Builder{}
-	b.WriteString(strconv.Itoa(len(cameras)))
-	b.WriteString("c-")
-	b.WriteString(strconv.Itoa(len(areas)))
-	b.WriteString("a")
-	for _, c := range cameras {
-		b.WriteString("-")
-		b.WriteString(trimAny(c["id"]))
-	}
-	return b.String()
-}

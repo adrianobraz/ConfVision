@@ -19,7 +19,7 @@ func NewRepository(db *sql.DB) *Repository {
 
 const cameraSelectCols = `
 c.id, c.created_at, c.ativo, c.bloqueado, c.nome, c.id_franqueado, c.id_cliente,
-c.id_dispositivo, c.conta, c.particao, c.canal, c.setor, c.protocolo, c.rtsp_url_sec,
+c.id_dispositivo, c.conta, c.particao, c.canal, c.setor, c.protocolo, c.fonte_ingresso, c.rtsp_url_sec,
 c.onvif_host, c.onvif_porta, c.onvif_usuario, c.onvif_senha, c.confianca_min, c.cooldown_seg,
 c.somente_armado, c.deteccao_humano, c.deteccao_veiculo, c.status, c.ultimo_evento_em,
 c.worker_id, c.ultimo_ping_em, c.zonauser, c.captura_sensor, c.captura_analitico,
@@ -406,20 +406,6 @@ func nullFloat(v sql.NullFloat64) any {
 		return v.Float64
 	}
 	return nil
-}
-
-func buildConfigVersion(cameras []map[string]any, areas []map[string]any) string {
-	b := strings.Builder{}
-	b.WriteString(strconv.Itoa(len(cameras)))
-	b.WriteString("c-")
-	b.WriteString(strconv.Itoa(len(areas)))
-	b.WriteString("a")
-	for _, c := range cameras {
-		id := cameraIDFromMap(c)
-		b.WriteString("-")
-		b.WriteString(strconv.FormatInt(id, 10))
-	}
-	return b.String()
 }
 
 func cameraIDFromMap(c map[string]any) int64 {

@@ -3,6 +3,7 @@ package visapi
 import (
 	"confvision/src/conexao"
 	"confvision/src/config"
+	"confvision/src/modulos/visdata"
 	"database/sql"
 	"encoding/json"
 	"log"
@@ -113,7 +114,20 @@ func HandleCameraSyncAtivas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	configVersion := buildConfigVersion(cameras, areas)
+	var gravForVersion []map[string]any
+	var gravacao []map[string]any
+	if includeGravacao {
+		var err error
+		gravacao, err = repository.ListGravacaoCameras(workerID, nodeID)
+		if err != nil {
+			log.Printf("[visapi] sync_ativas gravacao: %v", err)
+			http.Error(w, `{"erro":"falha ao listar gravacao"}`, http.StatusInternalServerError)
+			return
+		}
+		gravForVersion = gravacao
+	}
+
+	configVersion := visdata.BuildConfigVersion(cameras, areas, gravForVersion)
 	if sinceVersion != "" && sinceVersion == configVersion {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"unchanged":      true,
@@ -131,12 +145,6 @@ func HandleCameraSyncAtivas(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if includeGravacao {
-		gravacao, err := repository.ListGravacaoCameras(workerID, nodeID)
-		if err != nil {
-			log.Printf("[visapi] sync_ativas gravacao: %v", err)
-			http.Error(w, `{"erro":"falha ao listar gravacao"}`, http.StatusInternalServerError)
-			return
-		}
 		payload["gravacao"] = gravacao
 	}
 

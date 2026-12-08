@@ -58,7 +58,18 @@ func Dispatch(ctx context.Context, method, pathWithQuery string, body io.Reader)
 		if err != nil {
 			return errJSON(err)
 		}
-		configVersion := buildConfigVersion(cams, areas)
+		includeGravacao := strings.EqualFold(q.Get("include_gravacao"), "true")
+		var gravForVersion []map[string]any
+		var grav []map[string]any
+		if includeGravacao {
+			var err error
+			grav, err = ListGravacaoCameras(ctx, q.Get("worker_id"), parseIntQuery(q.Get("vis_mediamtx_node_id")))
+			if err != nil {
+				return errJSON(err)
+			}
+			gravForVersion = grav
+		}
+		configVersion := buildConfigVersion(cams, areas, gravForVersion)
 		sinceVersion := strings.TrimSpace(q.Get("since_version"))
 		if sinceVersion != "" && sinceVersion == configVersion {
 			return okJSON(map[string]any{
@@ -72,11 +83,7 @@ func Dispatch(ctx context.Context, method, pathWithQuery string, body io.Reader)
 			"unchanged":      false,
 			"gravacao":       []any{},
 		}
-		if strings.EqualFold(q.Get("include_gravacao"), "true") {
-			grav, err := ListGravacaoCameras(ctx, q.Get("worker_id"), parseIntQuery(q.Get("vis_mediamtx_node_id")))
-			if err != nil {
-				return errJSON(err)
-			}
+		if includeGravacao {
 			out["gravacao"] = grav
 		}
 		return okJSON(out)
