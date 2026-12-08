@@ -16,7 +16,7 @@ from config import (
     SYNC_USE_UNIFIED_API,
 )
 from redis_client import get_redis, redis_available
-from sharding import filter_cameras, filter_gravacao_cameras, query_params
+from sharding import camera_belongs_to_shard, filter_cameras, query_params
 
 KEY_PREFIX = "confvision:sync"
 RTMP_AUTH_PREFIX = "confvision:rtmp_auth"
@@ -253,8 +253,13 @@ def cameras_from_sync_payload(payload: dict) -> list:
 
 
 def gravacao_from_sync_payload(payload: dict) -> list:
+    """Lista gravacao do sync sem filtro de modalidade (DVR/motion/timelapse filtram nos *_main)."""
     gravacao = payload.get("gravacao") or []
-    return filter_gravacao_cameras(gravacao, motion=False)
+    return [
+        cam
+        for cam in gravacao
+        if cam.get("id") is not None and camera_belongs_to_shard(cam["id"])
+    ]
 
 
 def use_unified_api() -> bool:
