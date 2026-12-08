@@ -113,27 +113,122 @@ WHERE id = $1`,
 }
 
 func PostGravacaoSegmento(ctx context.Context, input map[string]any) (map[string]any, error) {
+	cameraID := intVal(input, "vis_camera_id")
+	if cameraID < 1 {
+		return nil, fmt.Errorf("vis_camera_id obrigatorio")
+	}
+	cam, err := GetCameraByID(ctx, cameraID)
+	if err != nil {
+		return nil, err
+	}
+	idFranqueado := strVal(input, "id_franqueado")
+	if idFranqueado == "" {
+		idFranqueado = strVal(cam, "id_franqueado")
+	}
+	idCliente := strVal(input, "id_cliente")
+	if idCliente == "" {
+		idCliente = strVal(cam, "id_cliente")
+	}
+	if strings.TrimSpace(idFranqueado) == "" {
+		return nil, fmt.Errorf("id_franqueado obrigatorio")
+	}
+
 	db, err := DB()
 	if err != nil {
 		return nil, err
 	}
+	storageID := intVal(input, "vis_gravacao_storage_id")
+	if storageID <= 0 {
+		storageID, err = activeGravacaoStorageID(ctx, db, idFranqueado)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := assertGravacaoStorageForFranqueado(ctx, db, storageID, idFranqueado); err != nil {
+		return nil, err
+	}
+
+	if err := VerificarPausaGravacao(ctx, cameraID, idFranqueado); err != nil {
+		return nil, err
+	}
+
+	expiraEm := expiraEmForGravacaoSegmento(input, intVal(cam, "retencao_dias"))
+
 	var id int
 	err = db.QueryRowContext(ctx, `
 INSERT INTO vis_gravacao_segmento (
     vis_camera_id, vis_gravacao_storage_id, id_franqueado, id_cliente,
     inicio_em, fim_em, duracao_seg, s3_key, s3_url, tamanho_bytes, status, uploaded_em, expira_em, tipo
 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),$12,$13) RETURNING id`,
-		intVal(input, "vis_camera_id"), intVal(input, "vis_gravacao_storage_id"),
-		strVal(input, "id_franqueado"), strVal(input, "id_cliente"),
+		cameraID, storageID, idFranqueado, idCliente,
 		parseTimeInput(input, "inicio_em"), parseTimeInput(input, "fim_em"),
 		intVal(input, "duracao_seg"), strVal(input, "s3_key"), strVal(input, "s3_url"),
 		intVal(input, "tamanho_bytes"), firstNonEmpty(strVal(input, "status"), "ok"),
-		parseTimeInput(input, "expira_em"), strVal(input, "tipo"),
+		expiraEm, strVal(input, "tipo"),
 	).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"id": id}, nil
+}
+
+func activeGravacaoStorageID(ctx context.Context, db *sql.DB, idFranqueado string) (int, error) {
+	idFranqueado = strings.TrimSpace(idFranqueado)
+	if idFranqueado == "" {
+		return 0, fmt.Errorf("id_franqueado obrigatorio")
+	}
+	var id int
+	err := db.QueryRowContext(ctx, `
+SELECT id FROM vis_gravacao_storage
+WHERE id_franqueado = $1 AND status = 'ativo'
+ORDER BY created_at DESC
+LIMIT 1`, idFranqueado).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, fmt.Errorf("storage de gravacao ativo nao encontrado para o franqueado")
+	}
+	if err != nil {
+		return 0, err
+	}
+	if id < 1 {
+		return 0, fmt.Errorf("storage de gravacao ativo nao encontrado para o franqueado")
+	}
+	return id, nil
+}
+
+func assertGravacaoStorageForFranqueado(ctx context.Context, db *sql.DB, storageID int, idFranqueado string) error {
+	if storageID < 1 {
+		return fmt.Errorf("vis_gravacao_storage_id invalido")
+	}
+	var owner, status sql.NullString
+	err := db.QueryRowContext(ctx, `
+SELECT id_franqueado, status FROM vis_gravacao_storage WHERE id = $1`, storageID).Scan(&owner, &status)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("storage de gravacao nao encontrado")
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(owner.String) != strings.TrimSpace(idFranqueado) {
+		return fmt.Errorf("storage de gravacao nao pertence ao franqueado da camera")
+	}
+	if strings.TrimSpace(status.String) != "ativo" {
+		return fmt.Errorf("storage de gravacao nao esta ativo")
+	}
+	return nil
+}
+
+// expiraEmForGravacaoSegmento espelha Xano 2240: retencao_dias a partir de inicio_em quando expira_em nao enviado.
+func expiraEmForGravacaoSegmento(input map[string]any, retencaoDias int) any {
+	if exp := parseTimeInput(input, "expira_em"); exp != nil {
+		return exp
+	}
+	if retencaoDias <= 0 {
+		return nil
+	}
+	inicio, ok := parseTimeInput(input, "inicio_em").(time.Time)
+	if !ok || inicio.IsZero() {
+		return nil
+	}
+	return inicio.UTC().Add(time.Duration(retencaoDias) * 24 * time.Hour)
 }
 
 func ListGravacaoSegmentos(ctx context.Context, idFranqueado string, cameraID, page int, de, ate string) (map[string]any, error) {
