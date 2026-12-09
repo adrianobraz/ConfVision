@@ -460,7 +460,11 @@ func Dispatch(ctx context.Context, method, pathWithQuery string, body io.Reader)
 		if len(list) == 0 {
 			return http.StatusNotFound, []byte(`{"erro":"storage nao encontrado"}`), nil
 		}
-		return okJSON(list[0])
+		row, err := completarStorageS3SeVazio(ctx, list[0])
+		if err != nil {
+			return errJSON(err)
+		}
+		return okJSON(row)
 
 	case method == http.MethodPost && path == "/vis_gravacao_storage":
 		out, err := CreateGravacaoStorage(ctx, payload)

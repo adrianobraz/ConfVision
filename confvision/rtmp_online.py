@@ -17,6 +17,17 @@ def _env(name: str, default: str = "") -> str:
     return (os.getenv(name) or default).strip()
 
 
+def _bytes_recebidos(item: dict) -> Optional[int]:
+    raw = item.get("bytesReceived")
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        return int(raw)
+    if isinstance(raw, str) and raw.isdigit():
+        return int(raw)
+    return None
+
+
 def mtx_api_base() -> str:
     return _env("MEDIAMTX_API_BASE", "http://foxpro_confvision:9997").rstrip("/")
 
@@ -136,6 +147,7 @@ def listar_online(fallback_publishers: Optional[dict[str, dict]] = None) -> dict
                     or "",
                     "tracks": tracks,
                     "leitores": len(readers) if isinstance(readers, list) else 0,
+                    "bytes_recebidos": _bytes_recebidos(item),
                 }
             )
     elif fallback_publishers:
@@ -151,6 +163,7 @@ def listar_online(fallback_publishers: Optional[dict[str, dict]] = None) -> dict
                     "online_desde": str(info.get("since") or ""),
                     "tracks": [],
                     "leitores": 0,
+                    "bytes_recebidos": None,
                 }
             )
     else:

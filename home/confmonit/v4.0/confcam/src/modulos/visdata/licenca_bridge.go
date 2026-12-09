@@ -68,14 +68,14 @@ VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at`,
 	}
 
 	item := map[string]any{
-		"id":             id,
-		"created_at":     created.UTC().Format(time.RFC3339),
-		"id_franqueado":  idFranqueado,
-		"plano":          plano,
-		"unidade":        unidade,
-		"valor":          valor,
-		"status":         status,
-		"observacao":     obs,
+		"id":            id,
+		"created_at":    created.UTC().Format(time.RFC3339),
+		"id_franqueado": idFranqueado,
+		"plano":         plano,
+		"unidade":       unidade,
+		"valor":         valor,
+		"status":        status,
+		"observacao":    obs,
 	}
 	if descFatura != "" {
 		item["desc_fatura"] = descFatura
@@ -163,7 +163,7 @@ WHERE valido_ate IS NOT NULL AND valido_ate < $1
 		fraList = append(fraList, k)
 	}
 	return map[string]any{
-		"expiradas": expiradas,
+		"expiradas":   expiradas,
 		"franqueados": fraList,
 	}, nil
 }
@@ -333,14 +333,14 @@ WHERE id = $1`,
 	_ = db.QueryRowContext(ctx, `SELECT id_franqueado FROM vis_licenca WHERE id = $1`, licID).Scan(&idFra)
 
 	return map[string]any{
-		"id":             licID,
-		"status":         novoStatus,
-		"pago_em":        pagoEm.UTC().Format(time.RFC3339),
-		"valido_ate":     novoValido.UTC().Format(time.RFC3339),
-		"id_fatura":      idFat,
-		"id_pagamento":   idPag,
-		"id_franqueado":  idFra,
-		"plano":          plano,
+		"id":            licID,
+		"status":        novoStatus,
+		"pago_em":       pagoEm.UTC().Format(time.RFC3339),
+		"valido_ate":    novoValido.UTC().Format(time.RFC3339),
+		"id_fatura":     idFat,
+		"id_pagamento":  idPag,
+		"id_franqueado": idFra,
+		"plano":         plano,
 	}, nil
 }
 
@@ -448,6 +448,17 @@ SELECT COUNT(*) FROM vis_gravacao_storage
 WHERE id_franqueado = $1 AND status = 'ativo'`, idFra).Scan(&n)
 	if n > 0 {
 		return nil
+	}
+	conta := contaContaboGravacao()
+	if conta.pronta() {
+		_, err := db.ExecContext(ctx, `
+INSERT INTO vis_gravacao_storage (
+    id_franqueado, s3_endpoint, s3_bucket, s3_tenant_id, s3_access_key, s3_secret_key,
+    segmento_minutos, status, provisionado_em, observacao
+) VALUES ($1,$2,$3,$4,$5,$6,5,'ativo',NOW(),$7)`,
+			idFra, conta.Endpoint, conta.Bucket, conta.Tenant, conta.Access, conta.Secret,
+			"Provisionado automaticamente na ativacao da licenca")
+		return err
 	}
 	_, err := db.ExecContext(ctx, `
 INSERT INTO vis_gravacao_storage (id_franqueado, status, provisionado_em, observacao)

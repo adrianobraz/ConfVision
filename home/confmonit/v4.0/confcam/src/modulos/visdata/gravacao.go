@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"confvision/src/config"
 )
 
 func maskSecret(s string) string {
@@ -301,4 +303,92 @@ FROM vis_gravacao_segmento %s ORDER BY inicio_em DESC LIMIT %d OFFSET %d`, where
 func parseIntQuery(s string) int {
 	i, _ := strconv.Atoi(strings.TrimSpace(s))
 	return i
+}
+
+// gravacaoS3Conta é a conta Contabo já carregada no processo (CONTABO_S3_*).
+type gravacaoS3Conta struct {
+	Endpoint string
+	Bucket   string
+	Tenant   string
+	Access   string
+	Secret   string
+}
+
+func contaContaboGravacao() gravacaoS3Conta {
+	return gravacaoS3Conta{
+		Endpoint: strings.TrimSpace(config.ContaboS3Endpoint),
+		Bucket:   strings.TrimSpace(config.ContaboS3Bucket),
+		Tenant:   strings.TrimSpace(config.ContaboS3TenantId),
+		Access:   strings.TrimSpace(config.ContaboS3AccessKey),
+		Secret:   strings.TrimSpace(config.ContaboS3SecretKey),
+	}
+}
+
+func (c gravacaoS3Conta) pronta() bool {
+	return c.Access != "" && c.Secret != ""
+}
+
+// aplicarContaS3SeChavesVazias copia a conta salva só para campos em branco,
+// e só quando a linha ainda não tem as duas chaves. Uma linha já preenchida não muda.
+func aplicarContaS3SeChavesVazias(row map[string]any, conta gravacaoS3Conta) (map[string]any, bool) {
+	if row == nil || !conta.pronta() {
+		return row, false
+	}
+	if strings.TrimSpace(strVal(row, "s3_access_key")) != "" && strings.TrimSpace(strVal(row, "s3_secret_key")) != "" {
+		return row, false
+	}
+	out := make(map[string]any, len(row)+5)
+	for k, v := range row {
+		out[k] = v
+	}
+	changed := false
+	set := func(key, salvo string) {
+		if strings.TrimSpace(strVal(out, key)) != "" || strings.TrimSpace(salvo) == "" {
+			return
+		}
+		out[key] = strings.TrimSpace(salvo)
+		changed = true
+	}
+	set("s3_endpoint", conta.Endpoint)
+	set("s3_bucket", conta.Bucket)
+	set("s3_tenant_id", conta.Tenant)
+	set("s3_access_key", conta.Access)
+	set("s3_secret_key", conta.Secret)
+	return out, changed
+}
+
+// completarStorageS3SeVazio grava no Postgres os campos S3 em branco da linha ativa.
+func completarStorageS3SeVazio(ctx context.Context, row map[string]any) (map[string]any, error) {
+	filled, changed := aplicarContaS3SeChavesVazias(row, contaContaboGravacao())
+	if !changed {
+		return row, nil
+	}
+	id := intVal(filled, "id")
+	if id < 1 {
+		return row, nil
+	}
+	db, err := DB()
+	if err != nil || db == nil {
+		return row, nil
+	}
+	_, err = db.ExecContext(ctx, `
+UPDATE vis_gravacao_storage SET
+    s3_endpoint = CASE WHEN s3_endpoint IS NULL OR btrim(s3_endpoint) = '' THEN $2 ELSE s3_endpoint END,
+    s3_bucket = CASE WHEN s3_bucket IS NULL OR btrim(s3_bucket) = '' THEN $3 ELSE s3_bucket END,
+    s3_tenant_id = CASE WHEN s3_tenant_id IS NULL OR btrim(s3_tenant_id) = '' THEN $4 ELSE s3_tenant_id END,
+    s3_access_key = CASE WHEN s3_access_key IS NULL OR btrim(s3_access_key) = '' THEN $5 ELSE s3_access_key END,
+    s3_secret_key = CASE WHEN s3_secret_key IS NULL OR btrim(s3_secret_key) = '' THEN $6 ELSE s3_secret_key END
+WHERE id = $1
+  AND (s3_access_key IS NULL OR btrim(s3_access_key) = '' OR s3_secret_key IS NULL OR btrim(s3_secret_key) = '')`,
+		id,
+		strVal(filled, "s3_endpoint"),
+		strVal(filled, "s3_bucket"),
+		strVal(filled, "s3_tenant_id"),
+		strVal(filled, "s3_access_key"),
+		strVal(filled, "s3_secret_key"),
+	)
+	if err != nil {
+		return row, err
+	}
+	return filled, nil
 }
