@@ -94,6 +94,19 @@ Com **`RTSP_MTX_PATH_SYNC_ENABLED=1`**, o `start_mediamtx_guard.py` sobe também
 
 **Migração desde Fase 2:** pare ou defina `RTSP_LIVE_RELAY_ENABLED=0` no serviço `confvision-rtsp-relay` — não duplicar ingresso no mesmo path.
 
+### Status online do `rtsp_pull`
+
+No serviço `confvision`, o laço fica desligado até estas variáveis existirem:
+
+| Variável | Valor |
+|---|---|
+| `STREAM_STATUS_SYNC_ENABLED` | `1` |
+| `STREAM_STATUS_SYNC_SEC` | `90` |
+| `XANO_BASE_URL` | `https://vision.confmonit2.com.br` |
+| `VIS_WORKER_API_KEY` | igual à dos workers |
+
+Com isso o Guard chama `POST /ops/vis_camera/sync_stream_status`. O worker, o motion e o timelapse só trocam o RTSP do cliente pelo path interno quando `fonte_ingresso` é `rtsp_pull` e `status` é `online`.
+
 Log esperado: `[RTSP-MTX] ativo node_id=…` e `[RTSP-MTX] add path=cam/… camera=…`.
 
 Alternativa: serviço separado com `python -u rtsp_mtx_path_sync_main.py` e `MEDIAMTX_API_BASE=http://foxpro_confvision:9997` (mesmas vars).

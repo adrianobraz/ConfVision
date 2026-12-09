@@ -36,9 +36,30 @@ def rtsp_url(camera_id, id_franqueado=None, rtsp_base: str | None = None) -> str
     return f"{base}/{path}"
 
 
+def _fonte_ingresso(camera: dict) -> str:
+    return (str(camera.get("fonte_ingresso") or "")).strip().lower()
+
+
+def _mtx_stream_online(camera: dict) -> bool:
+    """Status do Postgres depois do sync do Guard: path ativo no MediaMTX."""
+    return (str(camera.get("status") or "")).strip().lower() == "online"
+
+
 def rtsp_url_for_camera(camera) -> str:
     if camera:
         cam_id = camera.get("id")
+        per_node = str(camera.get("mediamtx_rtsp_base") or "").strip().rstrip("/")
+        # rtsp_pull já publicado no MediaMTX: o analítico lê o RTSP interno.
+        if (
+            _fonte_ingresso(camera) == "rtsp_pull"
+            and _mtx_stream_online(camera)
+            and cam_id is not None
+        ):
+            internal = rtsp_url(
+                cam_id, camera.get("id_franqueado"), rtsp_base=per_node or None
+            )
+            if internal.lower().startswith("rtsp"):
+                return internal
         sec = str(camera.get("rtsp_url_sec") or "").strip()
         if sec.lower().startswith(("rtsp://", "rtsps://")):
             if is_legacy_live_path(sec):
@@ -48,7 +69,6 @@ def rtsp_url_for_camera(camera) -> str:
                 )
             else:
                 return sec
-        per_node = str(camera.get("mediamtx_rtsp_base") or "").strip().rstrip("/")
         if cam_id is not None:
             return rtsp_url(cam_id, camera.get("id_franqueado"), rtsp_base=per_node or None)
     return rtsp_url(None)

@@ -327,6 +327,32 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"status": "nao encontrado"})
 
 
+def _stream_status_sync_loop() -> None:
+    """Opcional: pede ao ConfCam para alinhar vis_camera.status com /online."""
+    import time
+
+    import requests
+
+    from vis_api_auth import vis_api_headers
+
+    base = _env("XANO_BASE_URL").rstrip("/")
+    if not base or not _env_bool("STREAM_STATUS_SYNC_ENABLED", "0"):
+        return
+    interval = max(30, int(_env("STREAM_STATUS_SYNC_SEC", "90") or "90"))
+    url = f"{base}/ops/vis_camera/sync_stream_status"
+    while True:
+        time.sleep(interval)
+        try:
+            resp = requests.post(url, json={}, headers=vis_api_headers(), timeout=25)
+            if resp.status_code >= 400:
+                print(
+                    f"[RTMP-GUARD] sync_stream_status HTTP {resp.status_code}",
+                    flush=True,
+                )
+        except Exception as exc:
+            print(f"[RTMP-GUARD] sync_stream_status falhou: {exc}", flush=True)
+
+
 def main():
     log_file = _env("MTX_LOG_FILE", "/recordings/mediamtx.log")
     json_out = _env("RTMP_WATCH_JSON", "/recordings/rtmp_falhas.json")
@@ -349,6 +375,12 @@ def main():
         daemon=True,
     )
     t.start()
+
+    threading.Thread(
+        target=_stream_status_sync_loop,
+        name="stream-status-sync",
+        daemon=True,
+    ).start()
 
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print(
