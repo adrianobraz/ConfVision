@@ -17,14 +17,37 @@ def _env(name: str, default: str = "") -> str:
     return (os.getenv(name) or default).strip()
 
 
-def _bytes_recebidos(item: dict) -> Optional[int]:
-    raw = item.get("bytesReceived")
+def _contador_inteiro(raw: Any) -> Optional[int]:
     if isinstance(raw, bool) or raw is None:
         return None
-    if isinstance(raw, (int, float)):
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    if isinstance(raw, float):
+        if raw < 0 or raw != int(raw):
+            return None
         return int(raw)
-    if isinstance(raw, str) and raw.isdigit():
-        return int(raw)
+    if isinstance(raw, str):
+        texto = raw.strip()
+        if texto.isdigit():
+            return int(texto)
+    return None
+
+
+def _bytes_recebidos(item: dict) -> Optional[int]:
+    """Bytes recebidos nesta publicação, sem estimar.
+
+    O path da API atual do MediaMTX expõe inboundBytes.
+    bytesReceived é o mesmo contador nas versões em que o campo novo ainda não existe.
+    Ausência dos dois permanece null. Zero real continua zero.
+    """
+    if not isinstance(item, dict):
+        return None
+    for chave in ("inboundBytes", "bytesReceived"):
+        if chave not in item:
+            continue
+        valor = _contador_inteiro(item.get(chave))
+        if valor is not None:
+            return valor
     return None
 
 
