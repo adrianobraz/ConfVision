@@ -17,6 +17,40 @@ def _env(name: str, default: str = "") -> str:
     return (os.getenv(name) or default).strip()
 
 
+def _contador_inteiro(raw: Any) -> Optional[int]:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    if isinstance(raw, float):
+        if raw < 0 or raw != int(raw):
+            return None
+        return int(raw)
+    if isinstance(raw, str):
+        texto = raw.strip()
+        if texto.isdigit():
+            return int(texto)
+    return None
+
+
+def _bytes_recebidos(item: dict) -> Optional[int]:
+    """Bytes recebidos nesta publicação, sem estimar.
+
+    O path da API atual do MediaMTX expõe inboundBytes.
+    bytesReceived é o mesmo contador nas versões em que o campo novo ainda não existe.
+    Ausência dos dois permanece null. Zero real continua zero.
+    """
+    if not isinstance(item, dict):
+        return None
+    for chave in ("inboundBytes", "bytesReceived"):
+        if chave not in item:
+            continue
+        valor = _contador_inteiro(item.get(chave))
+        if valor is not None:
+            return valor
+    return None
+
+
 def mtx_api_base() -> str:
     return _env("MEDIAMTX_API_BASE", "http://foxpro_confvision:9997").rstrip("/")
 
@@ -136,6 +170,7 @@ def listar_online(fallback_publishers: Optional[dict[str, dict]] = None) -> dict
                     or "",
                     "tracks": tracks,
                     "leitores": len(readers) if isinstance(readers, list) else 0,
+                    "bytes_recebidos": _bytes_recebidos(item),
                 }
             )
     elif fallback_publishers:
@@ -151,6 +186,7 @@ def listar_online(fallback_publishers: Optional[dict[str, dict]] = None) -> dict
                     "online_desde": str(info.get("since") or ""),
                     "tracks": [],
                     "leitores": 0,
+                    "bytes_recebidos": None,
                 }
             )
     else:
